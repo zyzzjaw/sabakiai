@@ -1,0 +1,27 @@
+{
+  "evms": [
+    {
+      "chainName": "avalanche-testnet-fuji",
+      "attestationRegistryAddress": "0x0000000000000000000000000000000000000000",
+      "gasLimit": "500000"
+    }
+  ],
+  "agent": {
+    "agentId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+    "erc8004RegistryAddress": "0x0000000000000000000000000000000000000000"
+  },
+  "sabaki": {
+    "models": [
+      "google/gemini-2.0-flash-001",
+      "anthropic/claude-3.5-sonnet",
+      "openai/gpt-4o-mini"
+    ],
+    "agreementThreshold": 2,
+    "promptTemplateId": "eps_extraction_v1"
+  },
+  "sec": {
+    "edgarBaseUrl": "https://www.sec.gov/cgi-bin/browse-edgar",
+    "watchedTickers": ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "TSLA"],
+    "userAgent": "SabakiBot/1.0 (+https://sabaki.ai; contact@sabaki.ai)"
+  }
+}

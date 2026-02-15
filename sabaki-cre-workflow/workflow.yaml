@@ -1,0 +1,45 @@
+# Sabaki CRE Workflow Configuration
+# 
+# This workflow extracts non-GAAP EPS from SEC filings and posts
+# on-chain attestations with cryptographic provenance.
+
+name: sabaki-verified-metrics
+version: "1.0.0"
+
+# Workflow triggers
+triggers:
+  # HTTP trigger for on-demand attestation (required for demo)
+  - type: http
+    name: attest
+    description: Process a specific SEC filing and create attestation
+    
+  # Cron trigger for scheduled scanning (optional)
+  # Note: May hit SEC rate limits if scanning too frequently
+  - type: cron
+    name: scan
+    schedule: "0 */15 * * * *"  # Every 15 minutes
+    description: Scan EDGAR for new 8-K filings
+
+# Chain configurations
+chains:
+  - name: avalanche-testnet-fuji
+    type: evm
+    chainId: 43113
+    rpcUrl: ${FUJI_RPC_URL}
+
+# Workflow capabilities used
+capabilities:
+  - http
+  - evm
+  - cron
+
+# Secret references (stored in CRE secrets manager)
+secrets:
+  - OPENROUTER_API_KEY
+  - FUJI_RPC_URL
+  - PINATA_API_KEY  # Optional, for IPFS upload
+
+# Quota awareness
+# HTTPAction.CallLimit: 5 per execution
+# HTTPAction.ResponseSizeLimit: 100KB
+# ExecutionTimeout: 5 minutes
