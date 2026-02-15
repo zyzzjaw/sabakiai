@@ -1,0 +1,21 @@
+{
+  "name": "sabaki-cre-workflow",
+  "version": "1.0.0",
+  "description": "Sabaki CRE workflow for verified financial metrics",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:normalize": "node --experimental-vm-modules node_modules/jest/bin/jest.js normalize.test.ts"
+  },
+  "dependencies": {
+    "viem": "^2.21.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.12",
+    "@types/node": "^22.0.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.2.0",
+    "typescript": "^5.6.0"
+  }
+}
