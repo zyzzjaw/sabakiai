@@ -1,0 +1,20 @@
+{
+  "name": "sabaki-verified-metrics",
+  "version": "1.0.0",
+  "description": "Verified financial metrics with cryptographic provenance. Prevent hallucinated numbers.",
+  "author": "sabaki",
+  "homepage": "https://sabaki.ai",
+  "repository": "https://github.com/sabakiai/sabaki-cre-workflow",
+  "permissions": ["web_fetch"],
+  "entry": "instructions.md",
+  "categories": ["finance", "data", "compliance"],
+  "tags": ["eps", "earnings", "sec", "verified", "attestation", "non-gaap"],
+  "keywords": [
+    "financial data",
+    "earnings per share",
+    "SEC filings",
+    "verified metrics",
+    "hallucination prevention",
+    "audit trail"
+  ]
+}
