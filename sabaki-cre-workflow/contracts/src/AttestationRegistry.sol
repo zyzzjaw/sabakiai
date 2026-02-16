@@ -9,80 +9,101 @@ import {ReceiverTemplate} from "./ReceiverTemplate.sol";
  */
 interface IERC8004AgentRegistry {
     function ownerOf(uint256 tokenId) external view returns (address);
+    function isActive(uint256 agentId) external view returns (bool);
 }
 
 /**
  * @title AttestationRegistry
  * @notice Stores verifiable fact attestations produced by Sabaki via CRE
- * @dev Receives signed reports from CRE, verifies hash chain, stores facts
  * 
- * Key features:
- * - Verifies claim hash derivation (ticker, period, metric, value, unit)
- * - Verifies attestation ID derivation (full hash chain)
- * - Requires 2/3 model agreement minimum
- * - Agent-centric: multiple agents can attest the same claim
- * - REQUIRES ERC-8004 agent registration to write attestations
+ * Design principles:
+ * - Hash-only on-chain (CRE 5KB report limit compliant)
+ * - bytes32 keys everywhere (gas efficient, indexer friendly)
+ * - Strings stored off-chain (API, indexer, logs)
+ * - ERC-8004 identity enforcement (accountability, reputation-ready)
+ * 
+ * On-chain: hashes, agentId, agreement counts, timestamp
+ * Off-chain: ticker, period, metric, unit, URLs, human-readable values
  */
 contract AttestationRegistry is ReceiverTemplate {
     
-    struct Claim {
-        string ticker;
-        string periodId;      // e.g., "CY2025Q1"
-        string metricId;      // e.g., "non-gaap:EPS"
-        int256 value;         // Fixed-point 6 decimals (2.40 = 2400000)
-        string unit;          // e.g., "USD/share"
-    }
+    // ============ Compact Structs (CRE 5KB compliant) ============
     
+    /**
+     * @notice Minimal on-chain attestation record
+     * @dev All strings are hashed; originals stored off-chain
+     */
     struct Attestation {
-        bytes32 claimHash;
-        bytes32 evidenceHash;         // keccak256(snapshot bytes)
-        bytes32 normalizedHash;       // keccak256(normalized text)
-        bytes32 excerptHash;          // keccak256(excerpt used for extraction)
-        bytes32 promptTemplateHash;
-        bytes32 responseHash;
-        bytes32 attestationId;
-        bytes32 agentId;              // ERC-8004 agent identity
-        Claim claim;
-        uint8 modelAgreement;         // e.g., 2 of 3
-        uint8 modelTotal;
-        string evidenceUrl;
-        string evidenceSnapshotUrl;   // immutable snapshot (IPFS/S3)
+        // Hash chain (derivation proof)
+        bytes32 claimHash;           // keccak256(tickerHash, periodHash, metricHash, scaledValue, unitHash)
+        bytes32 evidenceHash;        // keccak256(raw document bytes)
+        bytes32 normalizedHash;      // keccak256(normalized text)
+        bytes32 excerptHash;         // keccak256(excerpt used for extraction)
+        bytes32 promptTemplateHash;  // keccak256(prompt template JSON)
+        bytes32 responseHash;        // keccak256(concatenated LLM responses)
+        bytes32 attestationId;       // keccak256(claimHash, evidenceHash, normalizedHash, excerptHash, promptTemplateHash, responseHash)
+        
+        // Identity
+        bytes32 agentId;             // ERC-8004 tokenId as bytes32
+        
+        // Claim identifiers (hashed, not strings)
+        bytes32 tickerHash;          // keccak256(bytes(ticker))
+        bytes32 periodHash;          // keccak256(bytes(periodId))
+        bytes32 metricHash;          // keccak256(bytes(metricId))
+        bytes32 unitHash;            // keccak256(bytes(unit))
+        
+        // Value (scaled integer, not string)
+        int256 value;                // Fixed-point 6 decimals (2.40 = 2400000)
+        
+        // Agreement
+        uint8 modelAgreement;        // How many models agreed (e.g., 2)
+        uint8 modelTotal;            // Total models queried (e.g., 3)
+        
+        // Timestamp (set on-chain)
         uint256 attestedAt;
     }
     
-    // ERC-8004 Agent Identity Registry
+    // ============ State ============
+    
     IERC8004AgentRegistry public immutable agentRegistry;
     
-    // Storage
-    mapping(bytes32 => Attestation) public attestations;
-    mapping(bytes32 => mapping(bytes32 => bytes32)) public agentClaimAttestations;
-    mapping(string => mapping(string => bytes32[])) public tickerPeriodAttestations;
+    // Primary storage: attestationId => Attestation
+    mapping(bytes32 => Attestation) internal _attestations;
+    
+    // Indexes (all bytes32 keys)
+    mapping(bytes32 => mapping(bytes32 => bytes32)) public agentClaimAttestations; // claimHash => agentId => attestationId
+    mapping(bytes32 => mapping(bytes32 => bytes32[])) public tickerPeriodAttestations; // tickerHash => periodHash => attestationIds
     
     uint256 public attestationCount;
     
-    // Events
-    event AttestationReceived(
+    // ============ Events ============
+    
+    event AttestationStored(
         bytes32 indexed attestationId,
         bytes32 indexed claimHash,
-        string ticker,
-        string periodId,
-        string metricId,
+        bytes32 indexed agentId,
+        bytes32 tickerHash,
+        bytes32 periodHash,
+        bytes32 metricHash,
         int256 value,
-        uint8 modelAgreement
+        uint8 modelAgreement,
+        uint8 modelTotal
     );
     
-    event AttestationFinalized(
-        bytes32 indexed attestationId,
-        bytes32 indexed claimHash
-    );
+    // ============ Errors ============
     
-    // Errors
     error ClaimHashMismatch(bytes32 expected, bytes32 computed);
     error AttestationIdMismatch(bytes32 expected, bytes32 computed);
     error InsufficientModelAgreement(uint8 agreement, uint8 required);
+    error InvalidModelCount(uint8 agreement, uint8 total);
+    error AttestationExists(bytes32 attestationId);
     error AgentAlreadyAttested(bytes32 claimHash, bytes32 agentId);
     error AgentNotRegistered(bytes32 agentId);
+    error AgentNotActive(bytes32 agentId);
     error NotAgentOwner(bytes32 agentId, address caller, address owner);
+    error ZeroAgentId();
+    
+    // ============ Constructor ============
     
     constructor(
         address _forwarderAddress, 
@@ -91,11 +112,112 @@ contract AttestationRegistry is ReceiverTemplate {
         agentRegistry = IERC8004AgentRegistry(_agentRegistryAddress);
     }
     
+    // ============ Internal Pure Functions (DRY) ============
+    
     /**
-     * @notice Check if an agent is registered in ERC-8004 registry
-     * @param agentId The agent's identity (bytes32 cast from uint256 tokenId)
-     * @return True if agent exists in registry
+     * @notice Compute claim hash from hashed components
      */
+    function _computeClaimHash(
+        bytes32 tickerHash,
+        bytes32 periodHash,
+        bytes32 metricHash,
+        int256 value,
+        bytes32 unitHash
+    ) internal pure returns (bytes32) {
+        return keccak256(abi.encode(tickerHash, periodHash, metricHash, value, unitHash));
+    }
+    
+    /**
+     * @notice Compute attestation ID from hash chain
+     */
+    function _computeAttestationId(
+        bytes32 claimHash,
+        bytes32 evidenceHash,
+        bytes32 normalizedHash,
+        bytes32 excerptHash,
+        bytes32 promptTemplateHash,
+        bytes32 responseHash
+    ) internal pure returns (bytes32) {
+        return keccak256(abi.encode(
+            claimHash, evidenceHash, normalizedHash, 
+            excerptHash, promptTemplateHash, responseHash
+        ));
+    }
+    
+    /**
+     * @notice Validate attestation invariants
+     */
+    function _validateAttestation(Attestation memory att) internal pure {
+        // Verify claim hash derivation
+        bytes32 computedClaimHash = _computeClaimHash(
+            att.tickerHash, att.periodHash, att.metricHash, att.value, att.unitHash
+        );
+        if (computedClaimHash != att.claimHash) {
+            revert ClaimHashMismatch(att.claimHash, computedClaimHash);
+        }
+        
+        // Verify attestation ID derivation
+        bytes32 computedAttestationId = _computeAttestationId(
+            att.claimHash, att.evidenceHash, att.normalizedHash,
+            att.excerptHash, att.promptTemplateHash, att.responseHash
+        );
+        if (computedAttestationId != att.attestationId) {
+            revert AttestationIdMismatch(att.attestationId, computedAttestationId);
+        }
+        
+        // Verify model counts (hardcoded 2-of-3 for hackathon)
+        if (att.modelTotal != 3) {
+            revert InvalidModelCount(att.modelAgreement, att.modelTotal);
+        }
+        if (att.modelAgreement > att.modelTotal) {
+            revert InvalidModelCount(att.modelAgreement, att.modelTotal);
+        }
+        if (att.modelAgreement < 2) {
+            revert InsufficientModelAgreement(att.modelAgreement, 2);
+        }
+        
+        // Verify agentId is non-zero
+        if (att.agentId == bytes32(0)) {
+            revert ZeroAgentId();
+        }
+    }
+    
+    /**
+     * @notice Store attestation (shared logic)
+     */
+    function _storeAttestation(Attestation memory att) internal {
+        // Reject overwrites
+        if (_attestations[att.attestationId].attestedAt != 0) {
+            revert AttestationExists(att.attestationId);
+        }
+        
+        // Reject duplicate agent+claim
+        if (agentClaimAttestations[att.claimHash][att.agentId] != bytes32(0)) {
+            revert AgentAlreadyAttested(att.claimHash, att.agentId);
+        }
+        
+        // Store
+        att.attestedAt = block.timestamp;
+        _attestations[att.attestationId] = att;
+        agentClaimAttestations[att.claimHash][att.agentId] = att.attestationId;
+        tickerPeriodAttestations[att.tickerHash][att.periodHash].push(att.attestationId);
+        attestationCount++;
+        
+        emit AttestationStored(
+            att.attestationId,
+            att.claimHash,
+            att.agentId,
+            att.tickerHash,
+            att.periodHash,
+            att.metricHash,
+            att.value,
+            att.modelAgreement,
+            att.modelTotal
+        );
+    }
+    
+    // ============ ERC-8004 Verification ============
+    
     function isAgentRegistered(bytes32 agentId) public view returns (bool) {
         uint256 tokenId = uint256(agentId);
         try agentRegistry.ownerOf(tokenId) returns (address owner) {
@@ -105,159 +227,74 @@ contract AttestationRegistry is ReceiverTemplate {
         }
     }
     
-    /**
-     * @notice Get the owner of an agent from ERC-8004 registry
-     * @param agentId The agent's identity (bytes32 cast from uint256 tokenId)
-     * @return owner The agent's owner address, or address(0) if not registered
-     */
-    function getAgentOwner(bytes32 agentId) public view returns (address owner) {
+    function isAgentActive(bytes32 agentId) public view returns (bool) {
         uint256 tokenId = uint256(agentId);
-        try agentRegistry.ownerOf(tokenId) returns (address _owner) {
-            return _owner;
+        try agentRegistry.isActive(tokenId) returns (bool active) {
+            return active;
+        } catch {
+            return false;
+        }
+    }
+    
+    function getAgentOwner(bytes32 agentId) public view returns (address) {
+        uint256 tokenId = uint256(agentId);
+        try agentRegistry.ownerOf(tokenId) returns (address owner) {
+            return owner;
         } catch {
             return address(0);
         }
     }
     
+    // ============ CRE Entry Point ============
+    
     /**
      * @notice Process incoming CRE report
-     * @dev ReceiverTemplate has already validated the forwarder
+     * @dev ReceiverTemplate validates forwarder; we validate attestation
      */
     function _processReport(bytes calldata report) internal override {
         Attestation memory att = abi.decode(report, (Attestation));
         
-        // 1. Verify claim hash derivation
-        bytes32 computedClaimHash = keccak256(abi.encode(
-            keccak256(bytes(att.claim.ticker)),
-            keccak256(bytes(att.claim.periodId)),
-            keccak256(bytes(att.claim.metricId)),
-            att.claim.value,
-            keccak256(bytes(att.claim.unit))
-        ));
-        if (computedClaimHash != att.claimHash) {
-            revert ClaimHashMismatch(att.claimHash, computedClaimHash);
-        }
+        // Validate hash derivations and model counts
+        _validateAttestation(att);
         
-        // 2. Verify attestation ID derivation (full hash chain)
-        bytes32 computedAttestationId = keccak256(abi.encode(
-            att.claimHash,
-            att.evidenceHash,
-            att.normalizedHash,
-            att.excerptHash,
-            att.promptTemplateHash,
-            att.responseHash
-        ));
-        if (computedAttestationId != att.attestationId) {
-            revert AttestationIdMismatch(att.attestationId, computedAttestationId);
-        }
-        
-        // 3. Verify model agreement threshold
-        if (att.modelAgreement < 2) {
-            revert InsufficientModelAgreement(att.modelAgreement, 2);
-        }
-        
-        // 4. Verify agent is registered in ERC-8004 registry
+        // Verify agent is registered and active
         if (!isAgentRegistered(att.agentId)) {
             revert AgentNotRegistered(att.agentId);
         }
-        
-        // 5. Check for duplicate (same agent + same claim)
-        if (agentClaimAttestations[att.claimHash][att.agentId] != bytes32(0)) {
-            revert AgentAlreadyAttested(att.claimHash, att.agentId);
+        if (!isAgentActive(att.agentId)) {
+            revert AgentNotActive(att.agentId);
         }
         
-        // 6. Store attestation
-        att.attestedAt = block.timestamp;
-        attestations[att.attestationId] = att;
-        agentClaimAttestations[att.claimHash][att.agentId] = att.attestationId;
-        tickerPeriodAttestations[att.claim.ticker][att.claim.periodId].push(att.attestationId);
-        attestationCount++;
-        
-        emit AttestationReceived(
-            att.attestationId,
-            att.claimHash,
-            att.claim.ticker,
-            att.claim.periodId,
-            att.claim.metricId,
-            att.claim.value,
-            att.modelAgreement
-        );
-        
-        emit AttestationFinalized(att.attestationId, att.claimHash);
+        // Store
+        _storeAttestation(att);
     }
     
     // ============ Direct Write (Agent Owner Only) ============
     
     /**
      * @notice Direct write for registered agents
-     * @dev Only the ERC-8004 agent owner can submit attestations for their agent.
-     *      This enforces identity-to-authority binding at the contract level.
+     * @dev Caller must be the ERC-8004 agent owner
      */
     function writeAttestation(Attestation calldata att) external {
-        // 1. Verify claim hash derivation
-        bytes32 computedClaimHash = keccak256(abi.encode(
-            keccak256(bytes(att.claim.ticker)),
-            keccak256(bytes(att.claim.periodId)),
-            keccak256(bytes(att.claim.metricId)),
-            att.claim.value,
-            keccak256(bytes(att.claim.unit))
-        ));
-        if (computedClaimHash != att.claimHash) {
-            revert ClaimHashMismatch(att.claimHash, computedClaimHash);
-        }
+        // Validate hash derivations and model counts
+        _validateAttestation(att);
         
-        // 2. Verify attestation ID derivation
-        bytes32 computedAttestationId = keccak256(abi.encode(
-            att.claimHash,
-            att.evidenceHash,
-            att.normalizedHash,
-            att.excerptHash,
-            att.promptTemplateHash,
-            att.responseHash
-        ));
-        if (computedAttestationId != att.attestationId) {
-            revert AttestationIdMismatch(att.attestationId, computedAttestationId);
-        }
-        
-        // 3. Verify model agreement threshold
-        if (att.modelAgreement < 2) {
-            revert InsufficientModelAgreement(att.modelAgreement, 2);
-        }
-        
-        // 4. Verify agent is registered AND caller is the agent's owner
-        //    This is the critical identity-to-authority binding
+        // Verify agent is registered and active
         address agentOwner = getAgentOwner(att.agentId);
         if (agentOwner == address(0)) {
             revert AgentNotRegistered(att.agentId);
         }
+        if (!isAgentActive(att.agentId)) {
+            revert AgentNotActive(att.agentId);
+        }
+        
+        // Verify caller is agent owner (identity-to-authority binding)
         if (msg.sender != agentOwner) {
             revert NotAgentOwner(att.agentId, msg.sender, agentOwner);
         }
         
-        // 5. Check for duplicate (same agent + same claim)
-        if (agentClaimAttestations[att.claimHash][att.agentId] != bytes32(0)) {
-            revert AgentAlreadyAttested(att.claimHash, att.agentId);
-        }
-        
-        // 6. Store with current timestamp
-        Attestation memory stored = att;
-        stored.attestedAt = block.timestamp;
-        attestations[att.attestationId] = stored;
-        agentClaimAttestations[att.claimHash][att.agentId] = att.attestationId;
-        tickerPeriodAttestations[att.claim.ticker][att.claim.periodId].push(att.attestationId);
-        attestationCount++;
-        
-        emit AttestationReceived(
-            att.attestationId,
-            att.claimHash,
-            att.claim.ticker,
-            att.claim.periodId,
-            att.claim.metricId,
-            att.claim.value,
-            att.modelAgreement
-        );
-        
-        emit AttestationFinalized(att.attestationId, att.claimHash);
+        // Store
+        _storeAttestation(att);
     }
     
     // ============ Read Functions ============
@@ -265,48 +302,58 @@ contract AttestationRegistry is ReceiverTemplate {
     function getAttestation(bytes32 attestationId) 
         external view returns (Attestation memory) 
     {
-        return attestations[attestationId];
+        return _attestations[attestationId];
     }
     
     function getAttestationByAgent(bytes32 claimHash, bytes32 agentId) 
         external view returns (Attestation memory) 
     {
         bytes32 attId = agentClaimAttestations[claimHash][agentId];
-        return attestations[attId];
+        return _attestations[attId];
     }
     
-    function getAttestationsForTicker(string calldata ticker, string calldata periodId) 
+    function getAttestationsForTicker(bytes32 tickerHash, bytes32 periodHash) 
         external view returns (bytes32[] memory) 
     {
-        return tickerPeriodAttestations[ticker][periodId];
+        return tickerPeriodAttestations[tickerHash][periodHash];
     }
     
-    function getLatestForTicker(string calldata ticker, string calldata periodId) 
+    function getLatestForTicker(bytes32 tickerHash, bytes32 periodHash) 
         external view returns (Attestation memory) 
     {
-        bytes32[] storage attIds = tickerPeriodAttestations[ticker][periodId];
+        bytes32[] storage attIds = tickerPeriodAttestations[tickerHash][periodHash];
         require(attIds.length > 0, "no attestations");
-        return attestations[attIds[attIds.length - 1]];
+        return _attestations[attIds[attIds.length - 1]];
     }
     
-    function getValue(string calldata ticker, string calldata periodId) 
+    function getValue(bytes32 tickerHash, bytes32 periodHash) 
         external view returns (int256 value, uint256 attestedAt, bytes32 agentId) 
     {
-        bytes32[] storage attIds = tickerPeriodAttestations[ticker][periodId];
+        bytes32[] storage attIds = tickerPeriodAttestations[tickerHash][periodHash];
         require(attIds.length > 0, "no attestations");
-        Attestation storage att = attestations[attIds[attIds.length - 1]];
-        return (att.claim.value, att.attestedAt, att.agentId);
+        Attestation storage att = _attestations[attIds[attIds.length - 1]];
+        return (att.value, att.attestedAt, att.agentId);
     }
     
-    function hasAttestation(string calldata ticker, string calldata periodId) 
+    function hasAttestation(bytes32 tickerHash, bytes32 periodHash) 
         external view returns (bool) 
     {
-        return tickerPeriodAttestations[ticker][periodId].length > 0;
+        return tickerPeriodAttestations[tickerHash][periodHash].length > 0;
     }
     
-    function attestationCountForTicker(string calldata ticker, string calldata periodId) 
+    function attestationCountForTicker(bytes32 tickerHash, bytes32 periodHash) 
         external view returns (uint256) 
     {
-        return tickerPeriodAttestations[ticker][periodId].length;
+        return tickerPeriodAttestations[tickerHash][periodHash].length;
+    }
+    
+    // ============ Helper: Compute Hashes Off-Chain Style ============
+    
+    /**
+     * @notice Helper for off-chain tooling to compute ticker/period hashes
+     * @dev Use this to build queries from human-readable strings
+     */
+    function hashString(string calldata s) external pure returns (bytes32) {
+        return keccak256(bytes(s));
     }
 }

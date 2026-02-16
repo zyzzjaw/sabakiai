@@ -19,6 +19,7 @@
 import {
   bytesToHex,
   ConsensusAggregationByFields,
+  consensusIdenticalAggregation,
   type CronPayload,
   handler,
   CronCapability,
@@ -87,15 +88,10 @@ interface ExtractionResult {
   responseHash: `0x${string}`
 }
 
-interface Claim {
-  ticker: string
-  periodId: string
-  metricId: string
-  value: bigint
-  unit: string
-}
-
+// Hash-only attestation struct (CRE 5KB compliant)
+// Strings stored off-chain, only hashes on-chain
 interface Attestation {
+  // Hash chain
   claimHash: `0x${string}`
   evidenceHash: `0x${string}`
   normalizedHash: `0x${string}`
@@ -103,12 +99,33 @@ interface Attestation {
   promptTemplateHash: `0x${string}`
   responseHash: `0x${string}`
   attestationId: `0x${string}`
+  
+  // Identity
   agentId: `0x${string}`
-  claim: Claim
+  
+  // Claim identifiers (hashed)
+  tickerHash: `0x${string}`
+  periodHash: `0x${string}`
+  metricHash: `0x${string}`
+  unitHash: `0x${string}`
+  
+  // Value (scaled integer)
+  value: bigint
+  
+  // Agreement
   modelAgreement: number
   modelTotal: number
+}
+
+// Off-chain metadata (not stored on-chain)
+interface AttestationMetadata {
+  ticker: string
+  periodId: string
+  metricId: string
+  unit: string
   evidenceUrl: string
   evidenceSnapshotUrl: string
+  humanReadableValue: string
 }
 
 // ============ Normalization ============
@@ -274,6 +291,10 @@ function queryModelSync(
     response_format: { type: 'json_object' },
   })
   
+  // CRE SDK expects body as base64-encoded string
+  const bodyBytes = new TextEncoder().encode(body)
+  const bodyBase64 = Buffer.from(bodyBytes).toString('base64')
+  
   const response = sendRequester.sendRequest({
     method: 'POST',
     url: 'https://openrouter.ai/api/v1/chat/completions',
@@ -281,7 +302,7 @@ function queryModelSync(
       'Authorization': `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
     },
-    body: new TextEncoder().encode(body),
+    body: bodyBase64,
   }).result()
   
   if (response.statusCode !== 200) {
@@ -330,16 +351,16 @@ function parseNumericValue(output: string): { value: bigint | null; error?: stri
 
 // ============ Hash Chain ============
 
-function computeClaimHash(claim: Claim): `0x${string}` {
+function computeClaimHash(
+  tickerHash: `0x${string}`,
+  periodHash: `0x${string}`,
+  metricHash: `0x${string}`,
+  value: bigint,
+  unitHash: `0x${string}`
+): `0x${string}` {
   const encoded = encodeAbiParameters(
     parseAbiParameters('bytes32, bytes32, bytes32, int256, bytes32'),
-    [
-      keccak256(toBytes(claim.ticker)),
-      keccak256(toBytes(claim.periodId)),
-      keccak256(toBytes(claim.metricId)),
-      claim.value,
-      keccak256(toBytes(claim.unit)),
-    ]
+    [tickerHash, periodHash, metricHash, value, unitHash]
   )
   return keccak256(encoded) as `0x${string}`
 }
@@ -472,16 +493,19 @@ function fetchAndProcessFiling(
   const responseHashInput = responses.map(r => r.raw).join('|||')
   const responseHash = keccak256(toBytes(responseHashInput)) as `0x${string}`
   
-  // 6. Build attestation
-  const claim: Claim = {
-    ticker: request.ticker,
-    periodId: earningsData.periodId,
-    metricId: 'non-gaap:EPS',
-    value: consensusValue,
-    unit: 'USD/share',
-  }
+  // 6. Build hash-only attestation (CRE 5KB compliant)
+  const ticker = request.ticker
+  const periodId = earningsData.periodId
+  const metricId = 'non-gaap:EPS'
+  const unit = 'USD/share'
   
-  const claimHash = computeClaimHash(claim)
+  // Pre-hash all strings
+  const tickerHash = keccak256(toBytes(ticker)) as `0x${string}`
+  const periodHash = keccak256(toBytes(periodId)) as `0x${string}`
+  const metricHash = keccak256(toBytes(metricId)) as `0x${string}`
+  const unitHash = keccak256(toBytes(unit)) as `0x${string}`
+  
+  const claimHash = computeClaimHash(tickerHash, periodHash, metricHash, consensusValue, unitHash)
   const attestationId = computeAttestationId(
     claimHash,
     evidenceHash,
@@ -493,7 +517,8 @@ function fetchAndProcessFiling(
   
   runtime.log(`Attestation ID: ${attestationId.slice(0, 18)}...`)
   
-  return {
+  // Return hash-only struct for on-chain
+  const attestation: Attestation = {
     claimHash,
     evidenceHash,
     normalizedHash: normalized.hash,
@@ -502,17 +527,35 @@ function fetchAndProcessFiling(
     responseHash,
     attestationId,
     agentId: runtime.config.agentId as `0x${string}`,
-    claim,
+    tickerHash,
+    periodHash,
+    metricHash,
+    unitHash,
+    value: consensusValue,
     modelAgreement: maxCount,
     modelTotal: responses.length,
+  }
+  
+  // Metadata for off-chain storage (API, logs, indexer)
+  const metadata: AttestationMetadata = {
+    ticker,
+    periodId,
+    metricId,
+    unit,
     evidenceUrl: request.filingUrl,
     evidenceSnapshotUrl: '',
+    humanReadableValue: `${Number(consensusValue) / 1_000_000}`,
   }
+  
+  // Log metadata for off-chain indexers
+  runtime.log(`Metadata: ${JSON.stringify(metadata)}`)
+  
+  return attestation
 }
 
 // ============ Chain Write ============
 
-// ABI for writeAttestation function
+// ABI for writeAttestation function (hash-only, CRE 5KB compliant)
 const WriteAttestationABI = [
   {
     name: 'writeAttestation',
@@ -531,21 +574,13 @@ const WriteAttestationABI = [
           { name: 'responseHash', type: 'bytes32' },
           { name: 'attestationId', type: 'bytes32' },
           { name: 'agentId', type: 'bytes32' },
-          {
-            name: 'claim',
-            type: 'tuple',
-            components: [
-              { name: 'ticker', type: 'string' },
-              { name: 'periodId', type: 'string' },
-              { name: 'metricId', type: 'string' },
-              { name: 'value', type: 'int256' },
-              { name: 'unit', type: 'string' },
-            ],
-          },
+          { name: 'tickerHash', type: 'bytes32' },
+          { name: 'periodHash', type: 'bytes32' },
+          { name: 'metricHash', type: 'bytes32' },
+          { name: 'unitHash', type: 'bytes32' },
+          { name: 'value', type: 'int256' },
           { name: 'modelAgreement', type: 'uint8' },
           { name: 'modelTotal', type: 'uint8' },
-          { name: 'evidenceUrl', type: 'string' },
-          { name: 'evidenceSnapshotUrl', type: 'string' },
           { name: 'attestedAt', type: 'uint256' },
         ],
       },
@@ -571,7 +606,7 @@ function writeAttestationToChain(
   
   const evmClient = new EVMClient(network.chainSelector.selector)
   
-  // Encode the writeAttestation call
+  // Encode the writeAttestation call (hash-only struct)
   const callData = encodeFunctionData({
     abi: WriteAttestationABI,
     functionName: 'writeAttestation',
@@ -584,17 +619,13 @@ function writeAttestationToChain(
       responseHash: attestation.responseHash,
       attestationId: attestation.attestationId,
       agentId: attestation.agentId,
-      claim: {
-        ticker: attestation.claim.ticker,
-        periodId: attestation.claim.periodId,
-        metricId: attestation.claim.metricId,
-        value: attestation.claim.value,
-        unit: attestation.claim.unit,
-      },
+      tickerHash: attestation.tickerHash,
+      periodHash: attestation.periodHash,
+      metricHash: attestation.metricHash,
+      unitHash: attestation.unitHash,
+      value: attestation.value,
       modelAgreement: attestation.modelAgreement,
       modelTotal: attestation.modelTotal,
-      evidenceUrl: attestation.evidenceUrl,
-      evidenceSnapshotUrl: attestation.evidenceSnapshotUrl,
       attestedAt: 0n, // Contract sets this
     }],
   })
@@ -652,18 +683,20 @@ const onCronTrigger = (runtime: Runtime<Config>, payload: CronPayload): string =
   }
   
   const httpClient = new HTTPClient()
+  
+  // Use the CRE SDK pattern: sendRequest(runtime, fetchFn, aggregation)().result()
+  // We use identicalAggregation since all nodes should produce same attestation
   const attestation = httpClient
     .sendRequest(
       runtime,
-      (sendRequester) => fetchAndProcessFiling(runtime, sendRequester, request),
-      // No consensus aggregation needed - we handle it ourselves
-      (result) => result
-    )(request)
-    .result()
+      (sendRequester: HTTPSendRequester) => fetchAndProcessFiling(runtime, sendRequester, request),
+      consensusIdenticalAggregation()
+    )()
+    .result() as Attestation
   
   const txHash = writeAttestationToChain(runtime, attestation)
   
-  return `Attested ${request.ticker} ${attestation.claim.periodId}: ${Number(attestation.claim.value) / 1_000_000} USD/share (TX: ${txHash})`
+  return `Attested ${request.ticker}: ${Number(attestation.value) / 1_000_000} USD/share (TX: ${txHash})`
 }
 
 const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string => {
@@ -684,20 +717,24 @@ const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string =
   runtime.log(`Filing: ${body.filingUrl}`)
   
   const httpClient = new HTTPClient()
+  
   const attestation = httpClient
     .sendRequest(
       runtime,
-      (sendRequester) => fetchAndProcessFiling(runtime, sendRequester, body),
-      (result) => result
-    )(body)
-    .result()
+      (sendRequester: HTTPSendRequester) => fetchAndProcessFiling(runtime, sendRequester, body),
+      consensusIdenticalAggregation()
+    )()
+    .result() as Attestation
   
   const txHash = writeAttestationToChain(runtime, attestation)
   
+  // Return result with attestation info
+  // Note: ticker/periodId are in metadata log, not on-chain struct
   return JSON.stringify({
     ticker: body.ticker,
-    periodId: attestation.claim.periodId,
-    value: Number(attestation.claim.value) / 1_000_000,
+    tickerHash: attestation.tickerHash,
+    periodHash: attestation.periodHash,
+    value: Number(attestation.value) / 1_000_000,
     attestationId: attestation.attestationId,
     agreement: `${attestation.modelAgreement}/${attestation.modelTotal}`,
     txHash,

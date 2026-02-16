@@ -52,3 +52,6 @@ out/
 # Misc
 *.local
 *.bak
+
+sabaki-cre-workflow/contracts/lib/
+sabaki-cre-workflow/contracts/broadcast/
