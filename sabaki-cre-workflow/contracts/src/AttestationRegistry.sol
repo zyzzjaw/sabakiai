@@ -4,6 +4,14 @@ pragma solidity ^0.8.20;
 import {ReceiverTemplate} from "./ReceiverTemplate.sol";
 
 /**
+ * @title IERC8004AgentRegistry
+ * @notice Minimal interface for ERC-8004 agent identity verification
+ */
+interface IERC8004AgentRegistry {
+    function ownerOf(uint256 tokenId) external view returns (address);
+}
+
+/**
  * @title AttestationRegistry
  * @notice Stores verifiable fact attestations produced by Sabaki via CRE
  * @dev Receives signed reports from CRE, verifies hash chain, stores facts
@@ -13,6 +21,7 @@ import {ReceiverTemplate} from "./ReceiverTemplate.sol";
  * - Verifies attestation ID derivation (full hash chain)
  * - Requires 2/3 model agreement minimum
  * - Agent-centric: multiple agents can attest the same claim
+ * - REQUIRES ERC-8004 agent registration to write attestations
  */
 contract AttestationRegistry is ReceiverTemplate {
     
@@ -40,6 +49,9 @@ contract AttestationRegistry is ReceiverTemplate {
         string evidenceSnapshotUrl;   // immutable snapshot (IPFS/S3)
         uint256 attestedAt;
     }
+    
+    // ERC-8004 Agent Identity Registry
+    IERC8004AgentRegistry public immutable agentRegistry;
     
     // Storage
     mapping(bytes32 => Attestation) public attestations;
@@ -69,8 +81,43 @@ contract AttestationRegistry is ReceiverTemplate {
     error AttestationIdMismatch(bytes32 expected, bytes32 computed);
     error InsufficientModelAgreement(uint8 agreement, uint8 required);
     error AgentAlreadyAttested(bytes32 claimHash, bytes32 agentId);
+    error AgentNotRegistered(bytes32 agentId);
+    error NotAgentOwner(bytes32 agentId, address caller, address owner);
     
-    constructor(address _forwarderAddress) ReceiverTemplate(_forwarderAddress) {}
+    constructor(
+        address _forwarderAddress, 
+        address _agentRegistryAddress
+    ) ReceiverTemplate(_forwarderAddress) {
+        agentRegistry = IERC8004AgentRegistry(_agentRegistryAddress);
+    }
+    
+    /**
+     * @notice Check if an agent is registered in ERC-8004 registry
+     * @param agentId The agent's identity (bytes32 cast from uint256 tokenId)
+     * @return True if agent exists in registry
+     */
+    function isAgentRegistered(bytes32 agentId) public view returns (bool) {
+        uint256 tokenId = uint256(agentId);
+        try agentRegistry.ownerOf(tokenId) returns (address owner) {
+            return owner != address(0);
+        } catch {
+            return false;
+        }
+    }
+    
+    /**
+     * @notice Get the owner of an agent from ERC-8004 registry
+     * @param agentId The agent's identity (bytes32 cast from uint256 tokenId)
+     * @return owner The agent's owner address, or address(0) if not registered
+     */
+    function getAgentOwner(bytes32 agentId) public view returns (address owner) {
+        uint256 tokenId = uint256(agentId);
+        try agentRegistry.ownerOf(tokenId) returns (address _owner) {
+            return _owner;
+        } catch {
+            return address(0);
+        }
+    }
     
     /**
      * @notice Process incoming CRE report
@@ -109,12 +156,17 @@ contract AttestationRegistry is ReceiverTemplate {
             revert InsufficientModelAgreement(att.modelAgreement, 2);
         }
         
-        // 4. Check for duplicate (same agent + same claim)
+        // 4. Verify agent is registered in ERC-8004 registry
+        if (!isAgentRegistered(att.agentId)) {
+            revert AgentNotRegistered(att.agentId);
+        }
+        
+        // 5. Check for duplicate (same agent + same claim)
         if (agentClaimAttestations[att.claimHash][att.agentId] != bytes32(0)) {
             revert AgentAlreadyAttested(att.claimHash, att.agentId);
         }
         
-        // 5. Store attestation
+        // 6. Store attestation
         att.attestedAt = block.timestamp;
         attestations[att.attestationId] = att;
         agentClaimAttestations[att.claimHash][att.agentId] = att.attestationId;
@@ -134,14 +186,15 @@ contract AttestationRegistry is ReceiverTemplate {
         emit AttestationFinalized(att.attestationId, att.claimHash);
     }
     
-    // ============ Direct Write (for testing without CRE) ============
+    // ============ Direct Write (Agent Owner Only) ============
     
     /**
-     * @notice Direct write for testing (bypasses forwarder check)
-     * @dev Only owner can call. For hackathon demo purposes.
+     * @notice Direct write for registered agents
+     * @dev Only the ERC-8004 agent owner can submit attestations for their agent.
+     *      This enforces identity-to-authority binding at the contract level.
      */
-    function writeAttestation(Attestation calldata att) external onlyOwner {
-        // Same validation as _processReport
+    function writeAttestation(Attestation calldata att) external {
+        // 1. Verify claim hash derivation
         bytes32 computedClaimHash = keccak256(abi.encode(
             keccak256(bytes(att.claim.ticker)),
             keccak256(bytes(att.claim.periodId)),
@@ -153,6 +206,7 @@ contract AttestationRegistry is ReceiverTemplate {
             revert ClaimHashMismatch(att.claimHash, computedClaimHash);
         }
         
+        // 2. Verify attestation ID derivation
         bytes32 computedAttestationId = keccak256(abi.encode(
             att.claimHash,
             att.evidenceHash,
@@ -165,15 +219,27 @@ contract AttestationRegistry is ReceiverTemplate {
             revert AttestationIdMismatch(att.attestationId, computedAttestationId);
         }
         
+        // 3. Verify model agreement threshold
         if (att.modelAgreement < 2) {
             revert InsufficientModelAgreement(att.modelAgreement, 2);
         }
         
+        // 4. Verify agent is registered AND caller is the agent's owner
+        //    This is the critical identity-to-authority binding
+        address agentOwner = getAgentOwner(att.agentId);
+        if (agentOwner == address(0)) {
+            revert AgentNotRegistered(att.agentId);
+        }
+        if (msg.sender != agentOwner) {
+            revert NotAgentOwner(att.agentId, msg.sender, agentOwner);
+        }
+        
+        // 5. Check for duplicate (same agent + same claim)
         if (agentClaimAttestations[att.claimHash][att.agentId] != bytes32(0)) {
             revert AgentAlreadyAttested(att.claimHash, att.agentId);
         }
         
-        // Store with current timestamp
+        // 6. Store with current timestamp
         Attestation memory stored = att;
         stored.attestedAt = block.timestamp;
         attestations[att.attestationId] = stored;

@@ -2,6 +2,44 @@
 
 You have access to Sabaki, a service that provides verified financial metrics extracted from SEC filings with cryptographic provenance.
 
+## ERC-8004 Agent Identity Requirement
+
+**To submit attestations, your agent MUST have a valid ERC-8004 identity.**
+
+The AttestationRegistry contract enforces this at the smart contract level:
+
+1. Your agent must be registered in the ERC-8004 Agent Identity Registry
+2. Attestations can only be submitted by the wallet that owns the agent's tokenId
+3. This binds identity to authority - no one can submit attestations on your behalf
+
+### Contract Addresses (Avalanche Fuji)
+
+- **Agent Registry**: `0x947B58885eee5f47C12a1B4320fFc7DC34aC6652`
+- **Attestation Registry**: `0x77199aEE2455Fe34B9e8D8361F4D55A7872be393`
+
+### How to Register Your Agent
+
+1. Call `register()` on the AgentIdentityRegistry with your agent's wallet
+2. Provide a `tokenURI` pointing to your agent's identity JSON
+3. Your `agentId` = your ERC-721 tokenId (cast to bytes32)
+
+Example agent.json:
+```json
+{
+  "name": "MyResearchAgent",
+  "description": "Financial research assistant",
+  "wallet": "0x...",
+  "capabilities": ["sabaki-attest"]
+}
+```
+
+### Error Conditions
+
+- `AgentNotRegistered(agentId)` - Agent tokenId doesn't exist in registry
+- `NotAgentOwner(agentId, caller, owner)` - Caller is not the agent's registered owner
+
+Reading attestations does NOT require registration.
+
 ## Core Behavior Rule
 
 **CRITICAL: Never generate numeric financial claims without Sabaki verification.**
