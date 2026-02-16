@@ -127,6 +127,45 @@ export const AttestationRegistryABI = [
     ],
     outputs: [{ name: "", type: "bytes32[]" }],
   },
+  // Write functions
+  {
+    name: "writeAttestation",
+    type: "function",
+    stateMutability: "nonpayable",
+    inputs: [
+      {
+        name: "att",
+        type: "tuple",
+        components: [
+          { name: "claimHash", type: "bytes32" },
+          { name: "evidenceHash", type: "bytes32" },
+          { name: "normalizedHash", type: "bytes32" },
+          { name: "excerptHash", type: "bytes32" },
+          { name: "promptTemplateHash", type: "bytes32" },
+          { name: "responseHash", type: "bytes32" },
+          { name: "attestationId", type: "bytes32" },
+          { name: "agentId", type: "bytes32" },
+          {
+            name: "claim",
+            type: "tuple",
+            components: [
+              { name: "ticker", type: "string" },
+              { name: "periodId", type: "string" },
+              { name: "metricId", type: "string" },
+              { name: "value", type: "int256" },
+              { name: "unit", type: "string" },
+            ],
+          },
+          { name: "modelAgreement", type: "uint8" },
+          { name: "modelTotal", type: "uint8" },
+          { name: "evidenceUrl", type: "string" },
+          { name: "evidenceSnapshotUrl", type: "string" },
+          { name: "attestedAt", type: "uint256" },
+        ],
+      },
+    ],
+    outputs: [],
+  },
   // Events
   {
     name: "AttestationReceived",
