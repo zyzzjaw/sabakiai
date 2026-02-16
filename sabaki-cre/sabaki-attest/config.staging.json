@@ -1,0 +1,20 @@
+{
+  "schedule": "0 */30 * * * *",
+  "openRouterApiKey": "${OPENROUTER_API_KEY}",
+  "models": [
+    "google/gemini-2.0-flash-001",
+    "anthropic/claude-3.5-sonnet",
+    "openai/gpt-4o-mini"
+  ],
+  "agreementThreshold": 2,
+  "agentId": "0x0000000000000000000000000000000000000000000000000000000000000001",
+  "evms": [
+    {
+      "chainSelectorName": "avalanche-testnet-fuji",
+      "attestationRegistryAddress": "0x77199aEE2455Fe34B9e8D8361F4D55A7872be393",
+      "gasLimit": "1000000"
+    }
+  ],
+  "defaultFilingUrl": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000007/a8-kex991q1202512282024.htm",
+  "defaultTicker": "AAPL"
+}
