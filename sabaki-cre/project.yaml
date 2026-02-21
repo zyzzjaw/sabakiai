@@ -1,8 +1,4 @@
-# ==========================================================================
-# CRE PROJECT SETTINGS FILE
-# ==========================================================================
-# Sabaki CRE Workflow - Verified Financial Metrics
-
+# Sabaki CRE Project Configuration
 staging-settings:
   rpcs:
     - chain-name: avalanche-testnet-fuji
@@ -12,3 +8,5 @@ production-settings:
   rpcs:
     - chain-name: avalanche-testnet-fuji
       url: https://api.avax-test.network/ext/bc/C/rpc
+    - chain-name: ethereum-mainnet
+      url: https://ethereum-rpc.publicnode.com

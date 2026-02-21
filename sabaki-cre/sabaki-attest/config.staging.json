@@ -7,11 +7,11 @@
     "openai/gpt-4o-mini"
   ],
   "agreementThreshold": 2,
-  "agentId": "0x0000000000000000000000000000000000000000000000000000000000000001",
+  "agentId": "0x0000000000000000000000000000000000000000000000000000000000000003",
   "evms": [
     {
       "chainSelectorName": "avalanche-testnet-fuji",
-      "attestationRegistryAddress": "0x77199aEE2455Fe34B9e8D8361F4D55A7872be393",
+      "attestationRegistryAddress": "0xE00E40a2302ca8C6479df6EDe576B2246fde0114",
       "gasLimit": "1000000"
     }
   ],
