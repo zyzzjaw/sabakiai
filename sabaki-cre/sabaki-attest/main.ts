@@ -1,25 +1,21 @@
 /**
  * Sabaki CRE Workflow (CRE-Enforced Architecture)
  *
- * Extracts structured facts from SEC filings via multi-LLM consensus
- * and writes CRE-signed attestations to the AttestationRegistry on Avalanche.
+ * Consensus-safe pipeline:
+ *   1. Per-node (runInNodeMode): fetch → normalize → excerpt → LLM council → return bigint
+ *   2. Cross-node: consensusMedianAggregation on the scalar value
+ *   3. DON mode: derive all hashes deterministically from agreed value + inputs
+ *   4. Write via CRE report → KeystoneForwarder → onReport() → _processReport()
  *
- * Pipeline:
- *   1. Fetch SEC filing via HTTP
- *   2. Normalize document text (deterministic)
- *   3. Extract value using multi-LLM council (via OpenRouter)
- *   4. Build compact on-chain payload (claimHash, evidenceHash, reportHash, agentId, value)
- *   5. Write via CRE report -> KeystoneForwarder -> onReport() -> _processReport()
- *
- * The contract's _processReport() enforces:
- *   - ERC-8004 agent registration
- *   - First-Commit-Wins claimHash locking
- *   - Pre-deposited bond deduction
+ * The contract's `evidenceHash` slot carries a deterministic source-identity hash:
+ *   keccak256(URL | domain | periodId | metricId)
+ * It proves *what* was referenced, not the bytes fetched (those vary across nodes).
+ * The aggregated scalar value is the consensus anchor.
  */
 
 import {
   bytesToHex,
-  consensusIdenticalAggregation,
+  consensusMedianAggregation,
   type CronPayload,
   handler,
   CronCapability,
@@ -28,7 +24,7 @@ import {
   type HTTPPayload,
   HTTPCapability,
   getNetwork,
-  type HTTPSendRequester,
+  type NodeRuntime,
   hexToBase64,
   Runner,
   type Runtime,
@@ -47,8 +43,8 @@ import { z } from 'zod'
 const configSchema = z.object({
   schedule: z.string().optional(),
   openRouterApiKey: z.string(),
-  models: z.array(z.string()),
-  agreementThreshold: z.number(),
+  models: z.array(z.string()).min(1),
+  agreementThreshold: z.number().int().min(1),
   agentId: z.string(),
   evms: z.array(
     z.object({
@@ -59,7 +55,11 @@ const configSchema = z.object({
   ),
   defaultFilingUrl: z.string().optional(),
   defaultTicker: z.string().optional(),
-})
+  defaultPeriodId: z.string().optional(),
+}).refine(
+  (c) => c.agreementThreshold <= Math.min(c.models.length, 3),
+  { message: 'agreementThreshold cannot exceed the council size (min(models.length, 3))' },
+)
 
 type Config = z.infer<typeof configSchema>
 
@@ -68,29 +68,20 @@ type Config = z.infer<typeof configSchema>
 interface FilingRequest {
   ticker: string
   filingUrl: string
+  periodId?: string
 }
 
 interface AttestationPayload {
   claimHash: `0x${string}`
-  evidenceHash: `0x${string}`
+  sourceIdHash: `0x${string}`
   reportHash: `0x${string}`
   agentId: `0x${string}`
   value: bigint
 }
 
-interface AttestationMetadata {
-  ticker: string
-  domain: string
-  periodId: string
-  metricId: string
-  unit: string
-  evidenceUrl: string
-  humanReadableValue: string
-}
-
 // ============ Normalization ============
 
-function normalizeText(rawText: string): { text: string; hash: `0x${string}` } {
+function normalizeText(rawText: string): string {
   let text = rawText
   text = text.replace(/<script[\s\S]*?<\/script>/gi, '')
   text = text.replace(/<style[\s\S]*?<\/style>/gi, '')
@@ -99,16 +90,12 @@ function normalizeText(rawText: string): { text: string; hash: `0x${string}` } {
   if (typeof text.normalize === 'function') {
     text = text.normalize('NFC')
   }
-  const hash = keccak256(toBytes(text)) as `0x${string}`
-  return { text, hash }
+  return text
 }
 
 // ============ SEC EDGAR Parsing ============
 
-function parseEarningsRelease(normalizedText: string): {
-  periodId: string
-  excerpt: string
-} {
+function extractExcerpt(normalizedText: string): string {
   const epsPatterns = [
     /adjusted\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
     /non[- ]?GAAP\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
@@ -137,32 +124,7 @@ function parseEarningsRelease(normalizedText: string): {
     excerptEnd = Math.min(normalizedText.length, 1000)
   }
 
-  const excerpt = normalizedText.slice(excerptStart, excerptEnd)
-  const periodId = inferPeriodFromContent(normalizedText)
-
-  return { periodId, excerpt }
-}
-
-function inferPeriodFromContent(text: string): string {
-  const fyqMatch = text.match(/(?:fiscal|FY)\s*(?:20)?(\d{2})\s*Q(\d)/i)
-  if (fyqMatch) return `FY20${fyqMatch[1]}Q${fyqMatch[2]}`
-
-  const cyqMatch = text.match(/Q(\d)\s*(?:20)?(\d{2})/i)
-  if (cyqMatch) return `CY20${cyqMatch[2]}Q${cyqMatch[1]}`
-
-  const qeMatch = text.match(/quarter\s+end(?:ed|ing)\s+(\w+)\s+\d+,?\s*(20\d{2})/i)
-  if (qeMatch) {
-    const monthMap: Record<string, number> = {
-      january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
-      july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
-    }
-    const monthNum = monthMap[qeMatch[1].toLowerCase()] || 1
-    const quarter = Math.ceil(monthNum / 3)
-    return `CY${qeMatch[2]}Q${quarter}`
-  }
-
-  const now = new Date()
-  return `CY${now.getFullYear()}Q${Math.ceil((now.getMonth() + 1) / 3)}`
+  return normalizedText.slice(excerptStart, excerptEnd)
 }
 
 // ============ LLM Extraction ============
@@ -178,7 +140,7 @@ RULES:
 3. Return the value as a number (e.g., 1.52, not "$1.52")
 4. If not found, return null
 
-Response format (strict JSON):
+Response format (strict JSON only, no markdown):
 {"value": <number or null>, "confidence": "high"|"medium"|"low", "source_text": "<quote>"}`,
   userTemplate: `Extract the {{metric_id}} value from this earnings release:
 
@@ -186,7 +148,7 @@ Response format (strict JSON):
 {{document}}
 ---
 
-Return JSON with the extracted value.`,
+Respond with a single JSON object. No markdown, no explanation.`,
 }
 
 function renderPrompt(excerpt: string, metricId: string): string {
@@ -196,7 +158,8 @@ function renderPrompt(excerpt: string, metricId: string): string {
 }
 
 function queryModel(
-  sendRequester: HTTPSendRequester,
+  httpClient: HTTPClient,
+  nodeRuntime: NodeRuntime<Config>,
   modelId: string,
   systemPrompt: string,
   userPrompt: string,
@@ -215,7 +178,7 @@ function queryModel(
   const bodyBytes = new TextEncoder().encode(body)
   const bodyBase64 = Buffer.from(bodyBytes).toString('base64')
 
-  const response = sendRequester.sendRequest({
+  const response = httpClient.sendRequest(nodeRuntime, {
     method: 'POST',
     url: 'https://openrouter.ai/api/v1/chat/completions',
     headers: {
@@ -226,12 +189,11 @@ function queryModel(
   }).result()
 
   if (response.statusCode !== 200) {
-    let errorBody = ''
-    try { errorBody = Buffer.from(response.body).toString('utf-8') } catch { /* */ }
-    throw new Error(`OpenRouter error: ${response.statusCode} - ${errorBody.slice(0, 200)}`)
+    const errorBody = new TextDecoder().decode(response.body).slice(0, 200)
+    throw new Error(`OpenRouter error: ${response.statusCode} - ${errorBody}`)
   }
 
-  const responseText = Buffer.from(response.body).toString('utf-8')
+  const responseText = new TextDecoder().decode(response.body)
   const parsed = JSON.parse(responseText)
   return parsed.choices[0].message.content
 }
@@ -276,19 +238,21 @@ function computeClaimHash(
   ) as `0x${string}`
 }
 
-// ============ Main Pipeline ============
+// ============ Per-Node Pipeline (runs on each CRE node independently) ============
 
-function fetchAndProcessFiling(
-  runtime: Runtime<Config>,
-  sendRequester: HTTPSendRequester,
-  request: FilingRequest,
-): AttestationPayload {
-  runtime.log(`Fetching: ${request.filingUrl}`)
+/**
+ * Each CRE node: fetch → normalize → excerpt → LLM council → return scalar bigint.
+ * Only the bigint value participates in cross-node consensus.
+ */
+function extractValueFromFiling(
+  nodeRuntime: NodeRuntime<Config>,
+  filingUrl: string,
+): bigint {
+  const httpClient = new HTTPClient()
 
-  // 1. Fetch document
-  const response = sendRequester.sendRequest({
+  const response = httpClient.sendRequest(nodeRuntime, {
     method: 'GET',
-    url: request.filingUrl,
+    url: filingUrl,
     headers: {
       'User-Agent': 'Sabaki/1.0 (contact@sabaki.ai)',
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -299,113 +263,138 @@ function fetchAndProcessFiling(
     throw new Error(`Failed to fetch filing: ${response.statusCode}`)
   }
 
-  const rawBytes = response.body instanceof Uint8Array
-    ? response.body
-    : new Uint8Array(response.body)
-  const evidenceHash = keccak256(rawBytes) as `0x${string}`
+  const rawText = new TextDecoder('utf-8', { fatal: false }).decode(response.body)
+  const normalizedText = normalizeText(rawText)
+  const excerpt = extractExcerpt(normalizedText)
 
-  runtime.log(`Evidence hash: ${evidenceHash.slice(0, 18)}...`)
+  const prompt = renderPrompt(excerpt, 'non-gaap:EPS')
+  const models = nodeRuntime.config.models
+  const apiKey = nodeRuntime.config.openRouterApiKey
+  const agreementThreshold = nodeRuntime.config.agreementThreshold
 
-  // 2. Normalize
-  let rawText: string
-  try {
-    rawText = Buffer.from(rawBytes).toString('utf-8')
-  } catch {
-    rawText = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes)
-  }
+  const council = models.slice(0, 3)
+  const values: bigint[] = []
 
-  const normalized = normalizeText(rawText)
-
-  // 3. Parse earnings release
-  const earningsData = parseEarningsRelease(normalized.text)
-  runtime.log(`Period: ${earningsData.periodId}`)
-
-  // 4. Extract value via LLM council
-  const prompt = renderPrompt(earningsData.excerpt, 'non-gaap:EPS')
-  const models = runtime.config.models
-  const apiKey = runtime.config.openRouterApiKey
-
-  const responses: Array<{ modelId: string; value: bigint | null; raw: string }> = []
-
-  for (const modelId of models.slice(0, 3)) {
-    runtime.log(`Querying ${modelId}...`)
+  for (const modelId of council) {
     try {
-      const raw = queryModel(sendRequester, modelId, PROMPT_TEMPLATE.system, prompt, apiKey)
-      const { value, error } = parseNumericValue(raw)
-      responses.push({ modelId, value, raw })
-      if (error) {
-        runtime.log(`${modelId}: null (${error})`)
-      } else {
-        runtime.log(`${modelId}: ${Number(value) / 1_000_000}`)
+      const raw = queryModel(
+        httpClient,
+        nodeRuntime,
+        modelId,
+        PROMPT_TEMPLATE.system,
+        prompt,
+        apiKey,
+      )
+      const { value } = parseNumericValue(raw)
+      if (value !== null) {
+        values.push(value)
       }
-    } catch (err) {
-      runtime.log(`${modelId} failed: ${err}`)
-      responses.push({ modelId, value: null, raw: '' })
+    } catch {
+      // Model failure: skip, rely on remaining models + cross-node consensus
     }
   }
 
-  // 5. Compute mode consensus
-  const valueCounts = new Map<string, number>()
-  for (const r of responses) {
-    if (r.value !== null) {
-      const key = r.value.toString()
-      valueCounts.set(key, (valueCounts.get(key) || 0) + 1)
-    }
+  const counts = new Map<string, { value: bigint; count: number }>()
+  for (const v of values) {
+    const key = v.toString()
+    const entry = counts.get(key)
+    if (entry) entry.count++
+    else counts.set(key, { value: v, count: 1 })
   }
 
-  let consensusValue = 0n
-  let maxCount = 0
-  for (const [val, count] of valueCounts) {
-    if (count > maxCount) {
-      maxCount = count
-      consensusValue = BigInt(val)
-    }
+  let best = { value: 0n, count: 0 }
+  for (const entry of counts.values()) {
+    if (entry.count > best.count) best = entry
   }
 
-  runtime.log(`Consensus: ${Number(consensusValue) / 1_000_000} (${maxCount}/${responses.length} agree)`)
-
-  if (maxCount < runtime.config.agreementThreshold) {
-    throw new Error(`Agreement threshold not met: ${maxCount}/${responses.length}`)
+  if (best.count < agreementThreshold) {
+    throw new Error(`Model agreement not met: ${best.count}/${council.length}`)
   }
 
-  // 6. Build compact on-chain payload (PRD-aligned)
+  return best.value
+}
+
+// ============ DON-Mode Pipeline (after consensus) ============
+
+/**
+ * After CRE nodes agree on the scalar value via median aggregation,
+ * derive all hashes deterministically from the agreed value + request inputs.
+ * No nondeterministic data enters the hash chain.
+ */
+interface WriteResult {
+  txHash: string
+  claimHash: `0x${string}`
+  attestationId: `0x${string}`
+}
+
+function buildPayloadAndWrite(
+  runtime: Runtime<Config>,
+  agreedValue: bigint,
+  request: FilingRequest,
+): WriteResult {
   const domain = 'earnings'
   const metricId = 'non-gaap:EPS'
 
+  // Resolve periodId: must be deterministic (from input or fail)
+  const periodId = request.periodId
+  if (!periodId) {
+    throw new Error('periodId is required — cannot be inferred nondeterministically')
+  }
+
   const domainHash = keccak256(toBytes(domain)) as `0x${string}`
-  const periodHash = keccak256(toBytes(earningsData.periodId)) as `0x${string}`
+  const periodHash = keccak256(toBytes(periodId)) as `0x${string}`
   const metricHash = keccak256(toBytes(metricId)) as `0x${string}`
 
   const claimHash = computeClaimHash(domainHash, periodHash, metricHash)
 
-  // reportHash: hash of the CRE aggregated computation output
-  const reportContent = JSON.stringify({
-    consensusValue: consensusValue.toString(),
-    agreement: maxCount,
-    total: responses.length,
-    evidenceHash,
-    normalizedHash: normalized.hash,
+  // Source identity hash — deterministic tuple of what was referenced.
+  // Maps to the contract's `evidenceHash` slot (second bytes32).
+  // Not a content snapshot; content bytes vary across nodes.
+  const sourceIdCanon = `${request.filingUrl}|${domain}|${periodId}|${metricId}`
+  const sourceIdHash = keccak256(toBytes(sourceIdCanon)) as `0x${string}`
+
+  const reportCanon = JSON.stringify({
+    claimHash,
+    sourceIdHash,
+    value: agreedValue.toString(),
+    workflowVersion: PROMPT_TEMPLATE.version,
   })
-  const reportHash = keccak256(toBytes(reportContent)) as `0x${string}`
+  const reportHash = keccak256(toBytes(reportCanon)) as `0x${string}`
 
   const agentId = runtime.config.agentId as `0x${string}`
 
+  runtime.log(`Agreed value: ${Number(agreedValue) / 1_000_000}`)
   runtime.log(`claimHash: ${claimHash.slice(0, 18)}...`)
   runtime.log(`reportHash: ${reportHash.slice(0, 18)}...`)
 
-  // Log metadata for off-chain indexers (MCP server will call emitMetadata() separately)
-  const metadata: AttestationMetadata = {
+  // Log metadata for off-chain indexers
+  runtime.log(`Metadata: ${JSON.stringify({
     ticker: request.ticker,
     domain,
-    periodId: earningsData.periodId,
+    periodId,
     metricId,
     unit: 'USD/share',
     evidenceUrl: request.filingUrl,
-    humanReadableValue: `${Number(consensusValue) / 1_000_000}`,
-  }
-  runtime.log(`Metadata: ${JSON.stringify(metadata)}`)
+    humanReadableValue: `${Number(agreedValue) / 1_000_000}`,
+  })}`)
 
-  return { claimHash, evidenceHash, reportHash, agentId, value: consensusValue }
+  const payload: AttestationPayload = {
+    claimHash,
+    sourceIdHash,
+    reportHash,
+    agentId,
+    value: agreedValue,
+  }
+
+  const txHash = writeToChain(runtime, payload)
+  const attestationId = keccak256(
+    encodeAbiParameters(
+      parseAbiParameters('bytes32, bytes32'),
+      [reportHash, agentId],
+    ),
+  ) as `0x${string}`
+
+  return { txHash, claimHash, attestationId }
 }
 
 // ============ Chain Write ============
@@ -427,11 +416,9 @@ function writeToChain(
 
   const evmClient = new EVMClient(network.chainSelector.selector)
 
-  // Encode the compact payload the contract expects:
-  // abi.decode(report, (bytes32, bytes32, bytes32, bytes32, int256))
   const reportData = encodeAbiParameters(
     parseAbiParameters('bytes32, bytes32, bytes32, bytes32, int256'),
-    [payload.claimHash, payload.evidenceHash, payload.reportHash, payload.agentId, payload.value],
+    [payload.claimHash, payload.sourceIdHash, payload.reportHash, payload.agentId, payload.value],
   )
 
   runtime.log(`Writing to ${evmConfig.attestationRegistryAddress}...`)
@@ -474,23 +461,23 @@ const onCronTrigger = (runtime: Runtime<Config>, payload: CronPayload): string =
   const request: FilingRequest = {
     ticker: runtime.config.defaultTicker || 'AAPL',
     filingUrl: runtime.config.defaultFilingUrl || '',
+    periodId: runtime.config.defaultPeriodId,
   }
 
   if (!request.filingUrl) throw new Error('No defaultFilingUrl configured')
+  if (!request.periodId) throw new Error('defaultPeriodId must be configured for cron triggers')
 
-  const httpClient = new HTTPClient()
-
-  const attestationPayload = httpClient
-    .sendRequest(
-      runtime,
-      (sendRequester: HTTPSendRequester) => fetchAndProcessFiling(runtime, sendRequester, request),
-      consensusIdenticalAggregation(),
+  // Phase 1: Per-node extraction with cross-node median consensus on the scalar value
+  const agreedValue = runtime
+    .runInNodeMode(
+      (nodeRuntime: NodeRuntime<Config>) => extractValueFromFiling(nodeRuntime, request.filingUrl),
+      consensusMedianAggregation<bigint>(),
     )()
-    .result() as AttestationPayload
+    .result()
 
-  const txHash = writeToChain(runtime, attestationPayload)
+  const result = buildPayloadAndWrite(runtime, agreedValue, request)
 
-  return `Attested ${request.ticker}: ${Number(attestationPayload.value) / 1_000_000} USD/share (TX: ${txHash})`
+  return `Attested ${request.ticker}: ${Number(agreedValue) / 1_000_000} USD/share (TX: ${result.txHash})`
 }
 
 const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string => {
@@ -507,32 +494,27 @@ const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string =
   const body = JSON.parse(bodyStr) as FilingRequest
   runtime.log(`Ticker: ${body.ticker}, Filing: ${body.filingUrl}`)
 
-  const httpClient = new HTTPClient()
+  if (!body.periodId) {
+    throw new Error('periodId is required in HTTP request payload')
+  }
 
-  const attestationPayload = httpClient
-    .sendRequest(
-      runtime,
-      (sendRequester: HTTPSendRequester) => fetchAndProcessFiling(runtime, sendRequester, body),
-      consensusIdenticalAggregation(),
+  // Phase 1: Per-node extraction with cross-node median consensus
+  const agreedValue = runtime
+    .runInNodeMode(
+      (nodeRuntime: NodeRuntime<Config>) => extractValueFromFiling(nodeRuntime, body.filingUrl),
+      consensusMedianAggregation<bigint>(),
     )()
-    .result() as AttestationPayload
+    .result()
 
-  const txHash = writeToChain(runtime, attestationPayload)
-
-  // attestationId is derived on-chain, but we can compute it here too
-  const attestationId = keccak256(
-    encodeAbiParameters(
-      parseAbiParameters('bytes32, bytes32'),
-      [attestationPayload.reportHash, attestationPayload.agentId],
-    ),
-  )
+  // Phase 2: Deterministic hash derivation + chain write
+  const result = buildPayloadAndWrite(runtime, agreedValue, body)
 
   return JSON.stringify({
     ticker: body.ticker,
-    claimHash: attestationPayload.claimHash,
-    value: Number(attestationPayload.value) / 1_000_000,
-    attestationId,
-    txHash,
+    claimHash: result.claimHash,
+    value: Number(agreedValue) / 1_000_000,
+    attestationId: result.attestationId,
+    txHash: result.txHash,
   })
 }
 
