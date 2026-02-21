@@ -239,7 +239,11 @@ contract AttestationRegistry is ReceiverTemplate {
     /**
      * @notice Dispute a pending attestation. Requires matching bond.
      *         Hackathon-grade: slashes immediately without competing CRE report.
-     *         Production would require a competing CRE execution + comparison.
+     *         Production: competing CRE execution + comparison.
+     *
+     *         Economics: disputor's bond is burned (sent to treasury/contract).
+     *         Disputor receives only the attester's original bond as reward.
+     *         Net: disputor risks `att.bond` to gain `att.bond` — symmetric game.
      */
     function disputeAttestation(bytes32 attestationId) external payable {
         Attestation storage att = _attestations[attestationId];
@@ -251,21 +255,20 @@ contract AttestationRegistry is ReceiverTemplate {
             revert ChallengeWindowExpired(attestationId);
         }
 
-        // Disputor must match the bond
         if (msg.value < att.bond) {
             revert InsufficientBond(msg.value, att.bond);
         }
 
         att.status = STATUS_SLASHED;
 
-        // Slash: disputor receives the original bond + their own back
-        uint256 payout = att.bond + msg.value;
+        // Disputor receives the attester's bond as reward.
+        // Disputor's own stake (msg.value) stays in the contract as treasury/reserve.
+        uint256 reward = att.bond;
         att.bond = 0;
 
-        // Unlock the claimHash slot so a new attestation can be submitted
         claimSlots[att.claimHash] = bytes32(0);
 
-        payable(msg.sender).transfer(payout);
+        payable(msg.sender).transfer(reward);
 
         emit AttestationSlashed(attestationId, att.claimHash, msg.sender);
     }
