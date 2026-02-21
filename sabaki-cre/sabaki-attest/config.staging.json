@@ -16,5 +16,6 @@
     }
   ],
   "defaultFilingUrl": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000007/a8-kex991q1202512282024.htm",
-  "defaultTicker": "AAPL"
+  "defaultTicker": "AAPL",
+  "defaultPeriodId": "CY2025Q1"
 }
