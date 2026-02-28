@@ -1,19 +1,19 @@
 #!/usr/bin/env npx tsx
 /**
- * Write Attestation to Chain
+ * Write Attestation to Chain (Hash-only with Metadata Event)
  * 
  * This script:
  * 1. Runs the full attestation pipeline (fetch, normalize, extract)
  * 2. Writes the attestation to AttestationRegistry on Fuji
+ * 3. Emits AttestationMetadata event with human-readable strings
  * 
  * Usage:
- *   npx tsx write-attestation.ts AAPL "https://www.sec.gov/Archives/..."
+ *   npm run write AAPL "https://www.sec.gov/Archives/..."
  * 
  * Requires:
  *   OPENROUTER_API_KEY - for LLM extraction
  *   PRIVATE_KEY - for signing transaction
  *   ATTESTATION_REGISTRY_ADDRESS - deployed contract
- *   FUJI_RPC_URL - Avalanche Fuji RPC
  */
 
 import { 
@@ -21,12 +21,14 @@ import {
   createPublicClient,
   http, 
   type Hex,
+  keccak256,
+  toBytes,
 } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { avalancheFuji } from "viem/chains"
 
 import { processFilingAndAttest, type Config, type FilingRequest } from "./main.js"
-import { AttestationRegistryABI } from "./contracts/abi.js"
+import { ATTESTATION_REGISTRY_ABI } from "./contracts/abi.js"
 
 // Load env
 const PRIVATE_KEY = process.env.PRIVATE_KEY as Hex
@@ -38,10 +40,10 @@ async function main() {
   const args = process.argv.slice(2)
   
   if (args.length < 2) {
-    console.log("Usage: npx tsx write-attestation.ts <ticker> <filing-url>")
+    console.log("Usage: npm run write <ticker> <filing-url>")
     console.log("")
     console.log("Example:")
-    console.log("  npx tsx write-attestation.ts AAPL https://www.sec.gov/Archives/.../ex99-1.htm")
+    console.log("  npm run write AAPL https://www.sec.gov/Archives/.../ex99-1.htm")
     console.log("")
     console.log("Environment variables required:")
     console.log("  OPENROUTER_API_KEY")
@@ -121,9 +123,18 @@ async function main() {
   const { attestation } = await processFilingAndAttest(request, config)
   
   console.log("")
-  console.log("--- Writing to Chain ---")
+  console.log("--- Writing to Chain (with Metadata Event) ---")
   
-  // Prepare attestation struct for Solidity
+  // Pre-hash strings for the hash-only struct
+  const tickerHash = keccak256(toBytes(attestation.claim.ticker)) as `0x${string}`
+  const periodHash = keccak256(toBytes(attestation.claim.periodId)) as `0x${string}`
+  const metricHash = keccak256(toBytes(attestation.claim.metricId)) as `0x${string}`
+  const unitHash = keccak256(toBytes(attestation.claim.unit)) as `0x${string}`
+  
+  // Prepare hash-only attestation struct for Solidity
+  // sourceType: 0=LLM_CONSENSUS (our multi-model extraction)
+  const sourceType = 0
+  
   const attestationStruct = {
     claimHash: attestation.claimHash,
     evidenceHash: attestation.evidenceHash,
@@ -133,26 +144,30 @@ async function main() {
     responseHash: attestation.responseHash,
     attestationId: attestation.attestationId,
     agentId: attestation.agentId,
-    claim: {
-      ticker: attestation.claim.ticker,
-      periodId: attestation.claim.periodId,
-      metricId: attestation.claim.metricId,
-      value: attestation.claim.value,
-      unit: attestation.claim.unit,
-    },
+    tickerHash,
+    periodHash,
+    metricHash,
+    unitHash,
+    value: attestation.claim.value,
+    sourceType,
     modelAgreement: attestation.modelAgreement,
     modelTotal: attestation.modelTotal,
-    evidenceUrl: attestation.evidenceUrl,
-    evidenceSnapshotUrl: attestation.evidenceSnapshotUrl,
     attestedAt: 0n, // Contract will set this
   }
   
-  // Write to chain
+  // Write to chain WITH metadata event
   const txHash = await walletClient.writeContract({
     address: ATTESTATION_REGISTRY_ADDRESS,
-    abi: AttestationRegistryABI,
-    functionName: "writeAttestation",
-    args: [attestationStruct],
+    abi: ATTESTATION_REGISTRY_ABI,
+    functionName: "writeAttestationWithMetadata",
+    args: [
+      attestationStruct,
+      attestation.claim.ticker,        // ticker string
+      attestation.claim.periodId,      // periodId string
+      attestation.claim.metricId,      // metricId string
+      attestation.claim.unit,          // unit string
+      attestation.evidenceUrl,         // evidenceUrl string
+    ],
   })
   
   console.log(`Transaction submitted: ${txHash}`)
@@ -168,11 +183,20 @@ async function main() {
   console.log(`Gas Used: ${receipt.gasUsed}`)
   console.log(`Attestation ID: ${attestation.attestationId}`)
   console.log("")
-  console.log("Verify with:")
-  console.log(`  npx tsx verify-attestation.ts ${attestation.attestationId}`)
+  console.log("On-Chain Data (hashes):")
+  console.log(`  tickerHash: ${tickerHash}`)
+  console.log(`  periodHash: ${periodHash}`)
+  console.log(`  value: ${attestation.claim.value} (${Number(attestation.claim.value) / 1_000_000})`)
   console.log("")
-  console.log("Or lookup by ticker:")
-  console.log(`  npx tsx verify-attestation.ts --ticker ${ticker} --period ${attestation.claim.periodId}`)
+  console.log("Event Logs (human-readable):")
+  console.log(`  ticker: ${attestation.claim.ticker}`)
+  console.log(`  periodId: ${attestation.claim.periodId}`)
+  console.log(`  metricId: ${attestation.claim.metricId}`)
+  console.log(`  unit: ${attestation.claim.unit}`)
+  console.log(`  evidenceUrl: ${attestation.evidenceUrl}`)
+  console.log("")
+  console.log("Verify with:")
+  console.log(`  npm run verify ${attestation.attestationId}`)
 }
 
 main().catch(err => {

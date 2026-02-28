@@ -9,7 +9,7 @@
     "test:normalize": "node --experimental-vm-modules node_modules/jest/bin/jest.js normalize.test.ts",
     "attest": "tsx main.ts",
     "verify": "tsx verify-attestation.ts",
-    "write": "tsx write-attestation.ts"
+    "write": "echo 'Use CRE via sabaki-mcp-server or demo/dry-run.ts instead'"
   },
   "dependencies": {
     "viem": "^2.21.0"
