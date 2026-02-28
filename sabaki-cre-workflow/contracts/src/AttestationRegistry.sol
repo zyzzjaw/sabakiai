@@ -44,7 +44,7 @@ contract AttestationRegistry is ReceiverTemplate {
     uint8 public constant STATUS_FINALIZED = 1;
     uint8 public constant STATUS_SLASHED   = 2;
 
-    uint256 public constant CHALLENGE_WINDOW = 24 hours;
+    uint256 public constant CHALLENGE_WINDOW = 10 seconds;
     uint256 public constant MIN_BOND = 0.01 ether;
 
     // ============ State ============
