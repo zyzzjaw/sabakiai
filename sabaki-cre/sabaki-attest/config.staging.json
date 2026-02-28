@@ -1,6 +1,6 @@
 {
   "schedule": "0 */30 * * * *",
-  "openRouterApiKey": "${OPENROUTER_API_KEY}",
+  "openRouterApiKey": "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",
   "models": [
     "google/gemini-2.0-flash-001",
     "anthropic/claude-3.5-sonnet",
@@ -11,7 +11,7 @@
   "evms": [
     {
       "chainSelectorName": "avalanche-testnet-fuji",
-      "attestationRegistryAddress": "0xE00E40a2302ca8C6479df6EDe576B2246fde0114",
+      "attestationRegistryAddress": "0x9c10ea63A10657189e0F00cc12788E67025BFbD0",
       "gasLimit": "1000000"
     }
   ],
