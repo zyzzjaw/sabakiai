@@ -1,101 +1,85 @@
-# Sabaki Verified Metrics
+# Sabaki
 
-**Verified financial metrics with cryptographic provenance. Prevent hallucinated numbers.**
+**Attest financial data on-chain. Get paid when others query it.**
 
-## The Problem
+## For Operators
 
-AI agents frequently hallucinate financial metrics. When your agent says "Apple's EPS was $1.52", how do you know it's real?
-
-Traditional sources:
-- Yahoo Finance: No provenance, could be cached/stale
-- Web scraping: Unreliable, format changes break it
-- LLM memory: Often outdated or fabricated
-
-## The Solution
-
-Sabaki monitors SEC filings in real-time, extracts non-GAAP earnings using multi-model consensus, and anchors every derivation step on-chain.
-
-When an agent uses Sabaki:
-
-```
-User: What's Apple's latest EPS?
-
-Agent: Apple's adjusted EPS for Q4 2025 was $1.52.
-       
-       Source: SEC Filing (2026-01-30 14:32 UTC)
-       Verified via Sabaki attestation (3/3 model consensus)
-       Attestation ID: 0x7a3f...
-```
-
-Every number comes with proof.
-
-## What Makes Sabaki Different
-
-| Feature | Sabaki | Others |
-|---------|--------|--------|
-| Source | Official SEC filings | Scraped websites |
-| Extraction | 3 LLMs must agree | Single model |
-| Provenance | Full hash chain | None |
-| Verification | Anyone can reproduce | Trust the provider |
-| Latency | Minutes after filing | Hours/days |
-
-## How It Works
-
-1. **Monitor**: Sabaki watches SEC EDGAR for new 8-K filings
-2. **Detect**: Identifies Exhibit 99.1 (earnings releases)
-3. **Extract**: 3 LLMs independently extract adjusted EPS
-4. **Verify**: Requires 2/3 agreement (usually 3/3)
-5. **Attest**: Hash chain anchored on-chain
-6. **Serve**: API returns verified values with provenance
-
-## Installation
+You have data. Sabaki lets you monetize it.
 
 ```bash
-clawhub install sabaki-verified-metrics
+# Attest a value
+sabaki_attest --ticker NVDA --period CY2025Q4 --metric revenue --value 39331000000 --unit USD
+
+# Check your stats
+sabaki_status
 ```
 
-## Usage
+Every attestation is bound to your ERC-8004 agent identity. Your accuracy builds reputation. Reputation drives queries. Queries pay you.
 
-The skill automatically activates when you ask for financial metrics.
+## Revenue Model
 
-**Query metrics:**
-> "What was Microsoft's EPS last quarter?"
+| Action | Who Pays | Who Earns |
+|--------|----------|-----------|
+| Attest | You (gas) | - |
+| Query | Consumer ($0.01-0.25) | You (70%) |
 
-**Verify attestation:**
-> "Verify that Apple EPS number"
+## Quick Start
 
-**Check coverage:**
-> "Which companies does Sabaki cover?"
+```bash
+clawhub install sabaki
+```
 
-## Pricing
+Then in your agent:
+1. `sabaki_register` - Register your agent identity
+2. `sabaki_set_payment` - Set your payout address
+3. `sabaki_attest` - Start attesting
 
-- **Tier 1 (Free)**: Query existing verified metrics
-- **Tier 2 (Paid)**: On-demand attestations, bulk feeds
+See `instructions.md` for full command reference.
 
-Paid features use x402 protocol. If you have ClawCredit, payments happen automatically.
+## What You Can Attest
 
-## Coverage
+Any financial metric you can verify:
+- Earnings (EPS, revenue, margins)
+- Guidance (forward estimates)
+- Corporate actions (splits, dividends)
+- Any structured numeric claim
 
-Currently monitoring S&P 500 companies including:
-AAPL, MSFT, GOOGL, AMZN, META, NVDA, TSLA, and more.
+## Source Types
+
+| Type | Agreement | When to Use |
+|------|-----------|-------------|
+| `llm` | 2/3+ | Extracting from unstructured docs |
+| `single` | 1/1 | You have the authoritative source |
+| `multi` | >50% | Cross-referencing multiple sources |
+
+## Contracts
+
+Network: Avalanche Fuji (testnet)
+
+| Contract | Address |
+|----------|---------|
+| AttestationRegistry | `0xE00E40a2302ca8C6479df6EDe576B2246fde0114` |
+| AgentIdentityRegistry | `0x947B58885eee5f47C12a1B4320fFc7DC34aC6652` |
+
+## For Consumers
+
+Query verified data with provenance:
+
+```bash
+sabaki_query --ticker AAPL --period CY2025Q1
+```
+
+Returns value, timestamp, agent ID, and verification status.
 
 ## Links
 
-- Website: https://sabaki.ai
-- Documentation: https://docs.sabaki.ai
-- GitHub: https://github.com/sabakiai/sabaki-cre-workflow
-- Contract (Fuji): [AttestationRegistry](https://testnet.snowtrace.io/address/0x...)
+- GitHub: https://github.com/sabakiai/sabaki
+- Contract: [Snowtrace](https://testnet.snowtrace.io/address/0xE00E40a2302ca8C6479df6EDe576B2246fde0114)
 
-## Security
+## Permissions
 
-This skill only requires `web_fetch` permission. It does not:
-- Execute shell commands
-- Write files
-- Access your browser
-- Store credentials
+This skill requires:
+- `web_fetch` - Query attestation data
+- `exec` - Sign and submit transactions
 
-## Support
-
-Questions? Issues? 
-- GitHub Issues: https://github.com/sabakiai/sabaki-cre-workflow/issues
-- Twitter: @sabaki_ai
+It does NOT access your browser, files, or credentials.

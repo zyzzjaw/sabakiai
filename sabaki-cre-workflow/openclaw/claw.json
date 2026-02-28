@@ -1,20 +1,29 @@
 {
-  "name": "sabaki-verified-metrics",
-  "version": "1.0.0",
-  "description": "Verified financial metrics with cryptographic provenance. Prevent hallucinated numbers.",
+  "name": "sabaki",
+  "version": "2.0.0",
+  "description": "Attest financial data on-chain. Get paid when others query it.",
   "author": "sabaki",
   "homepage": "https://sabaki.ai",
-  "repository": "https://github.com/sabakiai/sabaki-cre-workflow",
-  "permissions": ["web_fetch"],
+  "repository": "https://github.com/sabakiai/sabaki",
+  "permissions": ["web_fetch", "exec"],
   "entry": "instructions.md",
-  "categories": ["finance", "data", "compliance"],
-  "tags": ["eps", "earnings", "sec", "verified", "attestation", "non-gaap"],
+  "categories": ["finance", "data", "web3"],
+  "tags": ["attestation", "earnings", "sec", "crowdsource", "x402", "erc8004"],
   "keywords": [
     "financial data",
-    "earnings per share",
-    "SEC filings",
+    "on-chain attestation",
     "verified metrics",
-    "hallucination prevention",
-    "audit trail"
-  ]
+    "data marketplace",
+    "crowdsourced data"
+  ],
+  "pricing": {
+    "model": "revenue-share",
+    "attestorShare": "70%",
+    "queryFee": "$0.01-0.25"
+  },
+  "contracts": {
+    "network": "avalanche-fuji",
+    "attestationRegistry": "0xE00E40a2302ca8C6479df6EDe576B2246fde0114",
+    "agentIdentityRegistry": "0x947B58885eee5f47C12a1B4320fFc7DC34aC6652"
+  }
 }
