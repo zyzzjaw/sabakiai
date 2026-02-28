@@ -1,0 +1,14 @@
+{
+  "name": "sabaki-demo",
+  "version": "1.0.0",
+  "description": "Sabaki attestation demo scripts",
+  "type": "module",
+  "scripts": {
+    "dry-run": "bun run dry-run.ts",
+    "agent-a": "bun run agent-a.ts",
+    "agent-b": "bun run agent-b.ts"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5"
+  }
+}
