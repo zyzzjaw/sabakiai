@@ -2,11 +2,11 @@
 staging-settings:
   rpcs:
     - chain-name: avalanche-testnet-fuji
-      url: https://api.avax-test.network/ext/bc/C/rpc
+      url: https://avalanche-fuji-c-chain-rpc.publicnode.com
 
 production-settings:
   rpcs:
     - chain-name: avalanche-testnet-fuji
-      url: https://api.avax-test.network/ext/bc/C/rpc
+      url: https://avalanche-fuji-c-chain-rpc.publicnode.com
     - chain-name: ethereum-mainnet
       url: https://ethereum-rpc.publicnode.com
