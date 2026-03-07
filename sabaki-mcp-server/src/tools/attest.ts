@@ -16,6 +16,9 @@ export async function sabakiAttestMarketFact(input: z.infer<typeof attestInput>)
     ticker: input.ticker,
     filingUrl: input.filingUrl,
     periodId: input.periodId,
+    metricId: input.metricId,
+    unit: input.unit,
+    domain: input.domain,
   });
 
   const metadata = await emitMetadata({

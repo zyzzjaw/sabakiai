@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const envSchema = z.object({
-  FUJI_RPC_URL: z.string().url().default("https://api.avax-test.network/ext/bc/C/rpc"),
+  FUJI_RPC_URL: z.string().url().default("https://avalanche-fuji-c-chain-rpc.publicnode.com"),
   PRIVATE_KEY: z
     .string()
     .regex(/^0x[0-9a-fA-F]{64}$/, "PRIVATE_KEY must be 0x-prefixed 32-byte hex")
@@ -23,6 +23,7 @@ const envSchema = z.object({
   MOLTBOOK_BASE_URL: z.string().url().default("https://www.moltbook.com/api/v1"),
   MOLTBOOK_AGENT_A_API_KEY: z.string().optional(),
   MOLTBOOK_AGENT_B_API_KEY: z.string().optional(),
+  OPENROUTER_API_KEY: z.string().optional(),
   DEMO_DRY_RUN: z
     .string()
     .optional()

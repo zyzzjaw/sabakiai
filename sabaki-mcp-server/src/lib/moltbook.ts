@@ -20,86 +20,61 @@ function authHeaders(apiKey: string) {
   };
 }
 
-function normalizeChallengeText(input: string): string {
-  return input
-    .replace(/[^a-zA-Z0-9+\-*/. ]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
+/** Use LLM to solve the Moltbook challenge. */
+async function solveChallengeWithLLM(challengeText: string): Promise<string> {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    throw new Error("OPENROUTER_API_KEY not set - cannot solve Moltbook challenge");
+  }
 
-function wordToNumber(word: string): number | null {
-  const map: Record<string, number> = {
-    zero: 0,
-    one: 1,
-    two: 2,
-    three: 3,
-    four: 4,
-    five: 5,
-    six: 6,
-    seven: 7,
-    eight: 8,
-    nine: 9,
-    ten: 10,
-    eleven: 11,
-    twelve: 12,
-    thirteen: 13,
-    fourteen: 14,
-    fifteen: 15,
-    sixteen: 16,
-    seventeen: 17,
-    eighteen: 18,
-    nineteen: 19,
-    twenty: 20,
-    thirty: 30,
-    forty: 40,
-    fifty: 50,
-    sixty: 60,
-    seventy: 70,
-    eighty: 80,
-    ninety: 90,
-    hundred: 100,
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "x-ai/grok-4.1-fast",
+      messages: [
+        {
+          role: "system",
+          content: `You are solving anti-bot verification challenges. The challenge text is obfuscated with random caps, special characters, and misspellings.
+
+Your task:
+1. Decode the obfuscated text to understand the math problem
+2. Solve it and return ONLY the numeric answer with 2 decimal places
+3. Common patterns: "tW/eNtY tHrEe" = "twenty three" = 23, "sE vEn" = "seven" = 7
+4. Look for keywords like "total", "force", "add", "plus", "and" (addition), or "minus", "subtract" (subtraction)
+
+Return ONLY the number (e.g., "30.00"), nothing else.`,
+        },
+        {
+          role: "user",
+          content: `Solve this challenge and return only the numeric answer:\n\n${challengeText}`,
+        },
+      ],
+      temperature: 0,
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`OpenRouter error ${response.status}: ${errText.slice(0, 200)}`);
+  }
+
+  const result = (await response.json()) as {
+    choices: Array<{ message: { content: string } }>;
   };
-  return map[word] ?? null;
-}
-
-function parseNumberTokens(tokens: string[]): number[] {
-  const values: number[] = [];
-  for (const token of tokens) {
-    const numeric = Number(token);
-    if (!Number.isNaN(numeric)) {
-      values.push(numeric);
-      continue;
-    }
-    const maybeWord = wordToNumber(token);
-    if (maybeWord !== null) values.push(maybeWord);
+  const answer = result.choices[0]?.message?.content?.trim() || "";
+  
+  // Extract just the number
+  const numMatch = answer.match(/[\d.]+/);
+  if (!numMatch) {
+    throw new Error(`LLM did not return a number: "${answer}"`);
   }
-  return values;
-}
-
-function solveChallenge(challengeText: string): string {
-  const normalized = normalizeChallengeText(challengeText);
-  const tokens = normalized.split(" ");
-  const nums = parseNumberTokens(tokens);
-
-  const opToken = tokens.find((t) => ["+", "-", "*", "/", "plus", "add", "minus", "subtract", "times", "multiply", "divided", "divide", "slows", "slowed"].includes(t));
-  const a = nums[0];
-  const b = nums[1];
-  if (a === undefined || b === undefined) {
-    throw new Error(`Could not parse challenge numbers: "${challengeText}"`);
-  }
-
-  let value: number;
-  if (!opToken || opToken === "+" || opToken === "plus" || opToken === "add") {
-    value = a + b;
-  } else if (opToken === "-" || opToken === "minus" || opToken === "subtract" || opToken === "slows" || opToken === "slowed") {
-    value = a - b;
-  } else if (opToken === "*" || opToken === "times" || opToken === "multiply") {
-    value = a * b;
-  } else {
-    value = a / b;
-  }
-  return value.toFixed(2);
+  
+  const num = parseFloat(numMatch[0]);
+  return num.toFixed(2);
 }
 
 async function verifyIfNeeded(apiKey: string, responseBody: ApiResponse) {
@@ -112,7 +87,7 @@ async function verifyIfNeeded(apiKey: string, responseBody: ApiResponse) {
   }
 
   const env = getEnv();
-  const answer = solveChallenge(candidate.challenge_text);
+  const answer = await solveChallengeWithLLM(candidate.challenge_text);
   const verifyResp = await fetch(`${env.MOLTBOOK_BASE_URL}/verify`, {
     method: "POST",
     headers: authHeaders(apiKey),
@@ -192,4 +167,28 @@ export async function getPost(postId: string, apiKey: string) {
     headers: { Authorization: `Bearer ${apiKey}` },
   });
   return { status: resp.status, body: (await resp.json()) as ApiResponse };
+}
+
+export interface MoltbookPost {
+  id: string;
+  title: string;
+  content: string;
+  created_at: string;
+  submolt_name: string;
+  comments?: Array<{ id: string; content: string; created_at: string }>;
+}
+
+export async function listSubmoltPosts(submoltName: string, apiKey: string, limit = 50): Promise<MoltbookPost[]> {
+  const env = getEnv();
+  const resp = await fetch(`${env.MOLTBOOK_BASE_URL}/posts?submolt=${encodeURIComponent(submoltName)}&limit=${limit}`, {
+    method: "GET",
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  
+  if (!resp.ok) {
+    return [];
+  }
+  
+  const body = await resp.json() as { posts?: MoltbookPost[] };
+  return body.posts || [];
 }
