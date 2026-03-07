@@ -61,7 +61,16 @@ PRD.md
 prd.md
 moltbookskills.md
 
+# Archived (legacy, frontend - moved out of main demo)
+archived/
+
 # Legacy / out of scope for Sabaki CRE
 backend/
 dexter/
+
+# Demo runtime
+demo/.processed-rfas.json
+
+# CRE build artifacts
+sabaki-cre/sabaki-attest/tmp.*
 
