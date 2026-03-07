@@ -225,6 +225,46 @@ export const ATTESTATION_REGISTRY_ABI = [
       { indexed: false, name: "evidenceUrl", type: "string" },
     ],
   },
+
+  // --- errors ---
+  {
+    type: "error",
+    name: "NotPending",
+    inputs: [
+      { name: "attestationId", type: "bytes32" },
+      { name: "currentStatus", type: "uint8" },
+    ],
+  },
+  {
+    type: "error",
+    name: "ClaimAlreadyLocked",
+    inputs: [
+      { name: "claimHash", type: "bytes32" },
+      { name: "existingAttestationId", type: "bytes32" },
+    ],
+  },
+  {
+    type: "error",
+    name: "AttestationNotFound",
+    inputs: [{ name: "attestationId", type: "bytes32" }],
+  },
+  {
+    type: "error",
+    name: "InsufficientBond",
+    inputs: [
+      { name: "agentId", type: "bytes32" },
+      { name: "required", type: "uint256" },
+      { name: "available", type: "uint256" },
+    ],
+  },
+  {
+    type: "error",
+    name: "NotAgentOwner",
+    inputs: [
+      { name: "agentId", type: "bytes32" },
+      { name: "caller", type: "address" },
+    ],
+  },
 ] as const;
 
 /**
