@@ -69,6 +69,8 @@ interface FilingRequest {
   ticker: string
   filingUrl: string
   periodId?: string
+  metricId?: string
+  unit?: string
 }
 
 interface AttestationPayload {
@@ -95,15 +97,12 @@ function normalizeText(rawText: string): string {
 
 // ============ SEC EDGAR Parsing ============
 
-function extractExcerpt(normalizedText: string): string {
-  const epsPatterns = [
-    /adjusted\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
-    /non[- ]?GAAP\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
-    /(?:diluted\s+)?earnings\s+per\s+(?:diluted\s+)?share/gi,
-  ]
+function extractExcerpt(normalizedText: string, metricId: string): string {
+  const config = getMetricConfig(metricId)
+  const patterns = config.patterns
 
   let bestMatch: { start: number; end: number } | null = null
-  for (const pattern of epsPatterns) {
+  for (const pattern of patterns) {
     const match = pattern.exec(normalizedText)
     if (match && (!bestMatch || match.index < bestMatch.start)) {
       bestMatch = { start: match.index, end: match.index + match[0].length }
@@ -120,8 +119,10 @@ function extractExcerpt(normalizedText: string): string {
     excerptStart = Math.max(0, bestMatch.start - contextBefore)
     excerptEnd = Math.min(normalizedText.length, bestMatch.end + contextAfter)
   } else {
+    // No pattern match - use a larger portion of the document for LLM to search
+    // Include multiple sections that likely contain financial data
     excerptStart = 0
-    excerptEnd = Math.min(normalizedText.length, 1000)
+    excerptEnd = Math.min(normalizedText.length, 8000)
   }
 
   return normalizedText.slice(excerptStart, excerptEnd)
@@ -130,14 +131,14 @@ function extractExcerpt(normalizedText: string): string {
 // ============ LLM Extraction ============
 
 const PROMPT_TEMPLATE = {
-  id: 'eps_extraction_v1',
+  id: 'metric_extraction_v1',
   version: '1.0.0',
   system: `You are a financial data extraction assistant. Extract the requested metric from SEC filings accurately.
 
 RULES:
 1. Only extract values explicitly stated in the document
-2. Prefer "Adjusted EPS" or "Non-GAAP EPS" over "GAAP EPS"
-3. Return the value as a number (e.g., 1.52, not "$1.52")
+2. Prefer "Adjusted" or "Non-GAAP" metrics over "GAAP" versions when available
+3. Return the value as a number (e.g., 1.52 for EPS, 124300 for revenue in millions)
 4. If not found, return null
 
 Response format (strict JSON only, no markdown):
@@ -151,10 +152,144 @@ Response format (strict JSON only, no markdown):
 Respond with a single JSON object. No markdown, no explanation.`,
 }
 
+const METRIC_PROMPTS: Record<string, { instruction: string; patterns: RegExp[]; unit?: string }> = {
+  'non-gaap:EPS': {
+    instruction: 'Extract the non-GAAP diluted EPS value in USD (e.g., 2.40 for $2.40/share)',
+    patterns: [
+      /adjusted\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
+      /non[- ]?GAAP\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
+      /(?:diluted\s+)?earnings\s+per\s+(?:diluted\s+)?share/gi,
+    ],
+    unit: 'USD/share',
+  },
+  'non-gaap:revenue': {
+    instruction: 'Extract total revenue in millions USD (e.g., 124300 for $124.3 billion)',
+    patterns: [
+      /total\s+(?:net\s+)?revenue/gi,
+      /net\s+sales/gi,
+      /quarterly\s+revenue/gi,
+      /revenue\s+of\s+\$/gi,
+    ],
+    unit: 'USD millions',
+  },
+  'non-gaap:net-income': {
+    instruction: 'Extract net income in millions USD (e.g., 25000 for $25 billion)',
+    patterns: [
+      /net\s+income/gi,
+      /non[- ]?GAAP\s+net\s+income/gi,
+      /quarterly\s+(?:net\s+)?income/gi,
+    ],
+    unit: 'USD millions',
+  },
+  'non-gaap:cash-flow': {
+    instruction: 'Extract operating cash flow in millions USD (e.g., 30000 for $30 billion)',
+    patterns: [
+      /operating\s+cash\s+flow/gi,
+      /cash\s+(?:generated\s+)?(?:from|by)\s+operations/gi,
+      /cash\s+flow\s+from\s+operating/gi,
+    ],
+    unit: 'USD millions',
+  },
+  'non-gaap:gross-margin': {
+    instruction: 'Extract gross margin as a percentage (e.g., 46.5 for 46.5%)',
+    patterns: [
+      /gross\s+margin/gi,
+      /gross\s+profit\s+margin/gi,
+    ],
+    unit: 'percent',
+  },
+  'non-gaap:operating-margin': {
+    instruction: 'Extract operating margin as a percentage (e.g., 30.2 for 30.2%)',
+    patterns: [
+      /operating\s+margin/gi,
+      /operating\s+income\s+margin/gi,
+    ],
+    unit: 'percent',
+  },
+  'non-gaap:free-cash-flow': {
+    instruction: 'Extract free cash flow in millions USD (e.g., 20000 for $20 billion)',
+    patterns: [
+      /free\s+cash\s+flow/gi,
+      /FCF/gi,
+    ],
+    unit: 'USD millions',
+  },
+  'gaap:EPS': {
+    instruction: 'Extract the GAAP diluted EPS value in USD (e.g., 2.10 for $2.10/share)',
+    patterns: [
+      /GAAP\s+(?:diluted\s+)?(?:earnings|EPS)/gi,
+      /(?:diluted\s+)?earnings\s+per\s+share/gi,
+    ],
+    unit: 'USD/share',
+  },
+  'non-gaap:services-revenue': {
+    instruction: 'Extract services revenue in millions USD (e.g., 25000 for $25 billion)',
+    patterns: [
+      /services\s+revenue/gi,
+      /services\s+segment/gi,
+    ],
+    unit: 'USD millions',
+  },
+  'non-gaap:products-revenue': {
+    instruction: 'Extract products revenue in millions USD (e.g., 95000 for $95 billion)',
+    patterns: [
+      /products?\s+revenue/gi,
+      /products?\s+segment/gi,
+      /hardware\s+revenue/gi,
+    ],
+    unit: 'USD millions',
+  },
+}
+
+function getMetricConfig(metricId: string): { instruction: string; patterns: RegExp[]; unit: string } {
+  const config = METRIC_PROMPTS[metricId]
+  if (config) {
+    return { ...config, unit: config.unit || 'USD' }
+  }
+  
+  // Clean and split metric name for pattern generation
+  const cleanName = metricId.replace(/^(non-gaap|gaap):/, '').replace(/-/g, ' ')
+  
+  // Split camelCase and generate variations (e.g., "totalcurrentassets" -> "total current assets")
+  const splitCamel = cleanName.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
+  const splitConcat = cleanName.replace(/([a-z])([a-z]{3,})/gi, (_, a, b) => {
+    // Try to split concatenated words: "cashdividend" -> "cash dividend"
+    const commonWords = ['cash', 'total', 'current', 'assets', 'dividend', 'income', 'revenue', 'margin', 'flow', 'stock', 'share', 'equity', 'debt', 'gross', 'net', 'operating']
+    for (const word of commonWords) {
+      if (cleanName.toLowerCase().startsWith(word) && cleanName.length > word.length) {
+        return word + ' ' + cleanName.slice(word.length)
+      }
+    }
+    return cleanName
+  })
+  
+  // Generate multiple pattern variations
+  const patterns: RegExp[] = [
+    new RegExp(cleanName.replace(/\s+/g, '\\s*'), 'gi'),  // Original with optional spaces
+    new RegExp(splitCamel.replace(/\s+/g, '\\s+'), 'gi'), // camelCase split
+    new RegExp(splitConcat.replace(/\s+/g, '\\s+'), 'gi'), // Concatenated words split
+  ]
+  
+  // Add specific patterns for common metric types
+  if (cleanName.includes('dividend') || cleanName.includes('cash')) {
+    patterns.push(/cash\s+dividend/gi, /dividend\s+per\s+share/gi, /declared\s+.*dividend/gi)
+  }
+  if (cleanName.includes('asset') || cleanName.includes('current')) {
+    patterns.push(/total\s+current\s+assets/gi, /current\s+assets/gi)
+  }
+  
+  return {
+    instruction: `Extract the ${splitConcat || cleanName} value. Return as a number. For currency values, use millions USD (e.g., 25000 for $25 billion). For per-share values like dividends, return the per-share amount (e.g., 0.25 for $0.25 per share). For percentages, use the raw number (e.g., 46.5 for 46.5%).`,
+    patterns,
+    unit: 'USD',
+  }
+}
+
 function renderPrompt(excerpt: string, metricId: string): string {
+  const config = getMetricConfig(metricId)
   return PROMPT_TEMPLATE.userTemplate
     .replace('{{document}}', excerpt)
-    .replace('{{metric_id}}', metricId)
+    .replace('{{metric_id}}', config.instruction)
 }
 
 function queryModel(
@@ -165,6 +300,9 @@ function queryModel(
   userPrompt: string,
   apiKey: string,
 ): string {
+  // Use Grok with reasoning for better extraction
+  const useReasoning = modelId.includes('grok')
+  
   const body = JSON.stringify({
     model: modelId,
     messages: [
@@ -172,6 +310,7 @@ function queryModel(
       { role: 'user', content: userPrompt },
     ],
     temperature: 0,
+    ...(useReasoning ? { reasoning: { enabled: true } } : {}),
     response_format: { type: 'json_object' },
   })
 
@@ -247,6 +386,7 @@ function computeClaimHash(
 function extractValueFromFiling(
   nodeRuntime: NodeRuntime<Config>,
   filingUrl: string,
+  metricId: string,
 ): bigint {
   const httpClient = new HTTPClient()
 
@@ -265,9 +405,9 @@ function extractValueFromFiling(
 
   const rawText = new TextDecoder('utf-8', { fatal: false }).decode(response.body)
   const normalizedText = normalizeText(rawText)
-  const excerpt = extractExcerpt(normalizedText)
+  const excerpt = extractExcerpt(normalizedText, metricId)
 
-  const prompt = renderPrompt(excerpt, 'non-gaap:EPS')
+  const prompt = renderPrompt(excerpt, metricId)
   const models = nodeRuntime.config.models
   const apiKey = nodeRuntime.config.openRouterApiKey
   const agreementThreshold = nodeRuntime.config.agreementThreshold
@@ -333,7 +473,8 @@ function buildPayloadAndWrite(
   request: FilingRequest,
 ): WriteResult {
   const domain = 'earnings'
-  const metricId = 'non-gaap:EPS'
+  const metricId = request.metricId || 'non-gaap:EPS'
+  const unit = request.unit || 'USD/share'
 
   // Resolve periodId: must be deterministic (from input or fail)
   const periodId = request.periodId
@@ -363,7 +504,16 @@ function buildPayloadAndWrite(
 
   const agentId = runtime.config.agentId as `0x${string}`
 
-  runtime.log(`Agreed value: ${Number(agreedValue) / 1_000_000}`)
+  // Format human-readable value based on unit
+  let humanReadableValue: string
+  if (unit === 'USD millions') {
+    const millions = Number(agreedValue) / 1_000_000
+    humanReadableValue = millions >= 1000 ? `$${(millions / 1000).toFixed(1)}B` : `$${millions.toFixed(0)}M`
+  } else {
+    humanReadableValue = `$${(Number(agreedValue) / 1_000_000).toFixed(2)}/share`
+  }
+
+  runtime.log(`Agreed value: ${Number(agreedValue) / 1_000_000} (${humanReadableValue})`)
   runtime.log(`claimHash: ${claimHash.slice(0, 18)}...`)
   runtime.log(`reportHash: ${reportHash.slice(0, 18)}...`)
 
@@ -373,9 +523,9 @@ function buildPayloadAndWrite(
     domain,
     periodId,
     metricId,
-    unit: 'USD/share',
+    unit,
     evidenceUrl: request.filingUrl,
-    humanReadableValue: `${Number(agreedValue) / 1_000_000}`,
+    humanReadableValue,
   })}`)
 
   const payload: AttestationPayload = {
@@ -462,22 +612,26 @@ const onCronTrigger = (runtime: Runtime<Config>, payload: CronPayload): string =
     ticker: runtime.config.defaultTicker || 'AAPL',
     filingUrl: runtime.config.defaultFilingUrl || '',
     periodId: runtime.config.defaultPeriodId,
+    metricId: 'non-gaap:EPS',
+    unit: 'USD/share',
   }
 
   if (!request.filingUrl) throw new Error('No defaultFilingUrl configured')
   if (!request.periodId) throw new Error('defaultPeriodId must be configured for cron triggers')
 
+  const metricId = request.metricId || 'non-gaap:EPS'
+
   // Phase 1: Per-node extraction with cross-node median consensus on the scalar value
   const agreedValue = runtime
     .runInNodeMode(
-      (nodeRuntime: NodeRuntime<Config>) => extractValueFromFiling(nodeRuntime, request.filingUrl),
+      (nodeRuntime: NodeRuntime<Config>) => extractValueFromFiling(nodeRuntime, request.filingUrl, metricId),
       consensusMedianAggregation<bigint>(),
     )()
     .result()
 
   const result = buildPayloadAndWrite(runtime, agreedValue, request)
 
-  return `Attested ${request.ticker}: ${Number(agreedValue) / 1_000_000} USD/share (TX: ${result.txHash})`
+  return `Attested ${request.ticker}: ${Number(agreedValue) / 1_000_000} (TX: ${result.txHash})`
 }
 
 const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string => {
@@ -492,16 +646,18 @@ const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string =
   runtime.log(`Raw input: ${bodyStr}`)
 
   const body = JSON.parse(bodyStr) as FilingRequest
-  runtime.log(`Ticker: ${body.ticker}, Filing: ${body.filingUrl}`)
+  runtime.log(`Ticker: ${body.ticker}, Filing: ${body.filingUrl}, Metric: ${body.metricId || 'non-gaap:EPS'}`)
 
   if (!body.periodId) {
     throw new Error('periodId is required in HTTP request payload')
   }
 
+  const metricId = body.metricId || 'non-gaap:EPS'
+
   // Phase 1: Per-node extraction with cross-node median consensus
   const agreedValue = runtime
     .runInNodeMode(
-      (nodeRuntime: NodeRuntime<Config>) => extractValueFromFiling(nodeRuntime, body.filingUrl),
+      (nodeRuntime: NodeRuntime<Config>) => extractValueFromFiling(nodeRuntime, body.filingUrl, metricId),
       consensusMedianAggregation<bigint>(),
     )()
     .result()
@@ -511,6 +667,7 @@ const onHttpTrigger = (runtime: Runtime<Config>, payload: HTTPPayload): string =
 
   return JSON.stringify({
     ticker: body.ticker,
+    metricId,
     claimHash: result.claimHash,
     value: Number(agreedValue) / 1_000_000,
     attestationId: result.attestationId,
