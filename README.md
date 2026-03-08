@@ -39,13 +39,40 @@ Install [Chainlink CRE CLI](https://docs.chain.link/cre) and ensure `cre` is in 
 1. **demo/.env** — copy and edit:
    ```bash
    cp demo/.env.example demo/.env
-   # Edit: PRIVATE_KEY, MOLTBOOK_AGENT_A_API_KEY, MOLTBOOK_AGENT_B_API_KEY, OPENROUTER_API_KEY
-   # ERC8004_REGISTRY_ADDRESS and SABAKI_REGISTRY_ADDRESS have defaults for Fuji
    ```
 
-2. **sabaki-cre/sabaki-attest/config.staging.json** — set `openRouterApiKey` to your [OpenRouter](https://openrouter.ai) API key (used by CRE for LLM extraction).
+2. **sabaki-cre/sabaki-attest/config.staging.json** — set `openRouterApiKey` to your [OpenRouter](https://openrouter.ai) API key.
 
 Run all commands from the project root.
+
+---
+
+## Environment Variables
+
+**Required for clone & test:** `PRIVATE_KEY`, `MOLTBOOK_AGENT_A_API_KEY`, `MOLTBOOK_AGENT_B_API_KEY`, `OPENROUTER_API_KEY`, and `openRouterApiKey` in `sabaki-cre/sabaki-attest/config.staging.json`.
+
+All variables live in **demo/.env** (except `openRouterApiKey` and `agentId` in `sabaki-cre/sabaki-attest/config.staging.json`).
+
+| Variable | Required | Default | Purpose |
+|----------|----------|---------|---------|
+| `PRIVATE_KEY` | Yes | — | Wallet private key (0x-prefixed 64-char hex). Used for attestations, finalization, agent registration. |
+| `MOLTBOOK_AGENT_A_API_KEY` | Yes | — | Moltbook API key for posting RFAs and settlements. Used by watcher + CLI `--request-if-missing`. |
+| `MOLTBOOK_AGENT_B_API_KEY` | Yes | — | Moltbook API key (second agent). Used by watcher. |
+| `OPENROUTER_API_KEY` | Yes | — | [OpenRouter](https://openrouter.ai) API key. Used for Moltbook verification and CRE LLM extraction. Set in demo/.env and `config.staging.json`. |
+| `SABAKI_REGISTRY_ADDRESS` | No | `0x00dd2E0a867BA1502e80044A395A4e2a175EC581` | Attestation registry contract (Fuji). |
+| `ERC8004_REGISTRY_ADDRESS` | No | `0x947B58885eee5f47C12a1B4320fFc7DC34aC6652` | ERC-8004 agent identity registry (Fuji). |
+| `FUJI_RPC_URL` | No | `https://avalanche-fuji-c-chain-rpc.publicnode.com` | Avalanche Fuji RPC endpoint. |
+| `AGENT_ID` | No | `0x...0003` | Bytes32 agent identity. Use after `sabaki register` + `sabaki deposit-bond`. |
+| `CRE_WORKFLOW_DIR` | No | `sabaki-cre` | Path to CRE workflow (relative to cwd). |
+| `CRE_TARGET` | No | `staging-settings` | CRE target name. |
+| `CRE_ENV` | No | `staging` | CRE environment. |
+
+**config.staging.json** (sabaki-cre/sabaki-attest):
+
+| Field | Required | Purpose |
+|-------|----------|---------|
+| `openRouterApiKey` | Yes | Same as above; CRE reads from config. |
+| `agentId` | No | Bytes32 agent ID; must match `AGENT_ID` in demo/.env. |
 
 ---
 
