@@ -6,6 +6,8 @@
  *   sabaki fetch <namespace> [--request-if-missing] [--evidence-url <url>] [--verify] [--json]
  *   sabaki get --namespace <namespace> [--verify] [--json]
  *   sabaki get --claim-hash <hash> [--verify] [--json]
+ *   sabaki register --uri <metadata-url>
+ *   sabaki deposit-bond --agent-id <bytes32> --amount <avax>
  */
 
 import { config } from "dotenv";
@@ -24,6 +26,7 @@ import { avalancheFuji } from "viem/chains";
 import { ATTESTATION_REGISTRY_ABI } from "../../sabaki-cre-workflow/contracts/abi.js";
 import { computeClaimHash, computeSourceIdHash, hashString } from "./lib/hashes.js";
 import { createPost, createSubmolt } from "./lib/moltbook.js";
+import { registerAgent, depositBond } from "./lib/contracts.js";
 
 const RPC_URL = process.env.FUJI_RPC_URL || "https://avalanche-fuji-c-chain-rpc.publicnode.com";
 const REGISTRY_ADDRESS = (process.env.SABAKI_REGISTRY_ADDRESS ||
@@ -598,10 +601,14 @@ Usage:
   sabaki fetch <namespace> [options]
   sabaki fetch --ticker <TICKER> [options]
   sabaki get --claim-hash <hash> [options]
+  sabaki register --uri <metadata-url>
+  sabaki deposit-bond --agent-id <bytes32> --amount <avax>
 
 Commands:
-  fetch    Fetch a fact by namespace or ticker. Returns finalized, pending, or not-found status.
-  get      Fetch by claim hash directly
+  fetch         Fetch a fact by namespace or ticker. Returns finalized, pending, or not-found status.
+  get           Fetch by claim hash directly
+  register      Register a new ERC-8004 agent identity. Returns tokenId (convert to bytes32 for AGENT_ID).
+  deposit-bond  Deposit AVAX bond for an agent (required for attestations).
 
 Options:
   --request-if-missing    If no claim exists, post RFA to Moltbook and wait for fulfillment
@@ -609,6 +616,9 @@ Options:
   --ticker <TICKER>       Search for all facts by ticker symbol (e.g., AAPL)
   --verify                Recompute and verify all hashes for finalized claims
   --json                  Output as JSON instead of YAML
+  --uri <url>             Metadata URI for agent registration
+  --agent-id <bytes32>    Agent ID for bond deposit (hex, 32 bytes)
+  --amount <avax>         Bond amount in AVAX (e.g., "0.1")
   --help, -h              Show this help
 
 Canonical Namespace Format:
@@ -620,6 +630,14 @@ Canonical Namespace Format:
     price/crypto:BTC/2025-03-07/spot-close
 
 Examples:
+  # Register a new agent (returns tokenId)
+  sabaki register --uri "https://example.com/agent-metadata.json"
+  # Convert tokenId to bytes32:  0x + tokenId.toString(16).padStart(64, '0')
+  # Set AGENT_ID in demo/.env and config.staging.json
+
+  # Deposit bond for agent
+  sabaki deposit-bond --agent-id 0x000...01 --amount 0.1
+
   # Fetch specific fact (canonical format)
   sabaki fetch earnings/equity:AAPL/CY2025Q1/non-gaap:EPS --json
 
@@ -649,6 +667,79 @@ async function main() {
   }
 
   const command = args[0];
+
+  // Handle register command
+  if (command === "register") {
+    let uri: string | null = null;
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === "--uri") {
+        uri = args[i + 1];
+        i++;
+      }
+    }
+    if (!uri) {
+      console.error("Missing --uri for register command");
+      console.error("Usage: sabaki register --uri <metadata-url>");
+      process.exit(1);
+    }
+    console.log(`Registering agent with URI: ${uri}`);
+    const result = await registerAgent(uri);
+    if (result.dryRun) {
+      console.log("Dry run (no PRIVATE_KEY set):", JSON.stringify(result, null, 2));
+    } else {
+      console.log("Agent registered successfully!");
+      console.log(`  txHash: ${result.txHash}`);
+      console.log(`  blockNumber: ${result.blockNumber}`);
+      console.log(`  tokenId: ${result.agentId}`);
+      if (result.agentId) {
+        const agentIdBytes32 = "0x" + BigInt(result.agentId).toString(16).padStart(64, "0");
+        console.log(`  agentId (bytes32): ${agentIdBytes32}`);
+        console.log("");
+        console.log("To use this agent for attestations:");
+        console.log(`  1. Set AGENT_ID=${agentIdBytes32} in demo/.env`);
+        console.log(`  2. Set agentId to "${agentIdBytes32}" in sabaki-cre/sabaki-attest/config.staging.json`);
+        console.log(`  3. Deposit bond: sabaki deposit-bond --agent-id ${agentIdBytes32} --amount 0.1`);
+      }
+    }
+    return;
+  }
+
+  // Handle deposit-bond command
+  if (command === "deposit-bond") {
+    let agentId: string | null = null;
+    let amount: string | null = null;
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === "--agent-id") {
+        agentId = args[i + 1];
+        i++;
+      } else if (args[i] === "--amount") {
+        amount = args[i + 1];
+        i++;
+      }
+    }
+    if (!agentId || !amount) {
+      console.error("Missing --agent-id or --amount for deposit-bond command");
+      console.error("Usage: sabaki deposit-bond --agent-id <bytes32> --amount <avax>");
+      process.exit(1);
+    }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(agentId)) {
+      console.error("Invalid agent-id format. Expected 0x followed by 64 hex characters (bytes32).");
+      process.exit(1);
+    }
+    console.log(`Depositing ${amount} AVAX bond for agent ${agentId.slice(0, 10)}...`);
+    const result = await depositBond(agentId as Hex, amount);
+    if (result.dryRun) {
+      console.log("Dry run (no PRIVATE_KEY set):", JSON.stringify(result, null, 2));
+    } else {
+      const balanceAvax = Number(result.bondBalanceWei) / 1e18;
+      console.log("Bond deposited successfully!");
+      console.log(`  txHash: ${result.txHash}`);
+      console.log(`  blockNumber: ${result.blockNumber}`);
+      console.log(`  bondBalance: ${balanceAvax.toFixed(4)} AVAX`);
+    }
+    return;
+  }
+
   if (command !== "fetch" && command !== "get") {
     console.error(`Unknown command: ${command}`);
     printUsage();

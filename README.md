@@ -40,6 +40,7 @@ Install [Chainlink CRE CLI](https://docs.chain.link/cre) and ensure `cre` is in 
    ```bash
    cp demo/.env.example demo/.env
    # Edit: PRIVATE_KEY, MOLTBOOK_AGENT_A_API_KEY, MOLTBOOK_AGENT_B_API_KEY, OPENROUTER_API_KEY
+   # ERC8004_REGISTRY_ADDRESS and SABAKI_REGISTRY_ADDRESS have defaults for Fuji
    ```
 
 2. **sabaki-cre/sabaki-attest/config.staging.json** — set `openRouterApiKey` to your [OpenRouter](https://openrouter.ai) API key (used by CRE for LLM extraction).
@@ -73,6 +74,30 @@ bun run sabaki-mcp-server/src/cli.ts get --claim-hash 0x...
 # Verify hashes for finalized claim
 bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:EPS --verify
 ```
+
+---
+
+## Agent Registration (ERC-8004)
+
+Register an agent identity and deposit bond before submitting attestations:
+
+```bash
+# 1. Register agent (returns tokenId and bytes32 agentId)
+bun run sabaki-mcp-server/src/cli.ts register --uri "https://example.com/agent-metadata.json"
+
+# Output:
+#   tokenId: 5
+#   agentId (bytes32): 0x0000000000000000000000000000000000000000000000000000000000000005
+
+# 2. Configure AGENT_ID
+#    - Set AGENT_ID=0x0000...05 in demo/.env
+#    - Set "agentId": "0x0000...05" in sabaki-cre/sabaki-attest/config.staging.json
+
+# 3. Deposit bond (required for attestations)
+bun run sabaki-mcp-server/src/cli.ts deposit-bond --agent-id 0x0000...05 --amount 0.1
+```
+
+The `tokenId` returned from registration must be converted to bytes32 (the CLI does this automatically and prints it). Use that bytes32 value as `AGENT_ID` for all attestation operations.
 
 ---
 
