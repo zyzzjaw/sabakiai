@@ -1,6 +1,6 @@
 {
   "schedule": "0 */30 * * * *",
-  "openRouterApiKey": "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",
+  "openRouterApiKey": "<your-openrouter-api-key>",
   "models": [
     "x-ai/grok-4.1-fast",
     "x-ai/grok-4.1-fast",

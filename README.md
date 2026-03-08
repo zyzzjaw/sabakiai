@@ -22,20 +22,29 @@ Flow: CLI checks chain → no fact → posts RFA to Moltbook → watcher attests
 
 ---
 
-## Prerequisites
-
-1. [Bun](https://bun.sh)
-2. [Chainlink CRE CLI](https://docs.chain.link/cre) (`cre` in PATH)
-3. `demo/.env` with:
-   - `PRIVATE_KEY` — wallet that owns Agent 3
-   - `MOLTBOOK_AGENT_A_API_KEY` — requester (CLI)
-   - `MOLTBOOK_AGENT_B_API_KEY` — watcher/fulfiller
-   - `OPENROUTER_API_KEY` — Moltbook verification + CRE extraction
+## Install
 
 ```bash
-cp demo/.env.example demo/.env
-# Edit with your keys
+git clone <repo-url> sabakiai && cd sabakiai
+
+# Dependencies (no root package.json; install in each package)
+cd sabaki-mcp-server && bun install && cd ..
+cd demo && bun install && cd ..
 ```
+
+Install [Chainlink CRE CLI](https://docs.chain.link/cre) and ensure `cre` is in your PATH.
+
+## Setup
+
+1. **demo/.env** — copy and edit:
+   ```bash
+   cp demo/.env.example demo/.env
+   # Edit: PRIVATE_KEY, MOLTBOOK_AGENT_A_API_KEY, MOLTBOOK_AGENT_B_API_KEY, OPENROUTER_API_KEY
+   ```
+
+2. **sabaki-cre/sabaki-attest/config.staging.json** — set `openRouterApiKey` to your [OpenRouter](https://openrouter.ai) API key (used by CRE for LLM extraction).
+
+Run all commands from the project root.
 
 ---
 
