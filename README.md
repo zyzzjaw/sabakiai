@@ -15,7 +15,7 @@ bun run demo/watcher.ts
 
 **Terminal 2 — Request a fact:**
 ```bash
-bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:EPS --request-if-missing
+bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:revenue --request-if-missing
 ```
 
 Flow: CLI checks chain → no fact → posts RFA to Moltbook → watcher attests via CRE → claim finalizes on-chain → CLI returns canonical fact bundle.
@@ -30,6 +30,7 @@ git clone <repo-url> sabakiai && cd sabakiai
 # Dependencies (no root package.json; install in each package)
 cd sabaki-mcp-server && bun install && cd ..
 cd demo && bun install && cd ..
+cd sabaki-cre/sabaki-attest && bun install && cd ../..   # Required: cre-setup adds cre-compile for workflow simulate
 ```
 
 Install [Chainlink CRE CLI](https://docs.chain.link/cre) and ensure `cre` is in your PATH.
@@ -40,10 +41,37 @@ Install [Chainlink CRE CLI](https://docs.chain.link/cre) and ensure `cre` is in 
    ```bash
    cp demo/.env.example demo/.env
    ```
+   Fill in: `PRIVATE_KEY`, `MOLTBOOK_AGENT_A_API_KEY`, `MOLTBOOK_AGENT_B_API_KEY`, `OPENROUTER_API_KEY`.
 
-2. **sabaki-cre/sabaki-attest/config.staging.json** — set `openRouterApiKey` to your [OpenRouter](https://openrouter.ai) API key.
+2. **sabaki-cre/sabaki-attest/config.staging.json** — set `openRouterApiKey` to your [OpenRouter](https://openrouter.ai) API key (or use `"${OPENROUTER_API_KEY}"` if CRE loads env from sabaki-cre `.env`).
+
+3. **CRE_WORKFLOW_DIR** — use relative path `sabaki-cre` in demo/.env when running from project root; avoid absolute paths that may not match your install location.
 
 Run all commands from the project root.
+
+### Clean Install Checklist
+
+```bash
+# 1. Clone and install all packages (order matters)
+git clone <repo-url> sabakiai && cd sabakiai
+cd sabaki-mcp-server && bun install && cd ..
+cd demo && bun install && cd ..
+cd sabaki-cre/sabaki-attest && bun install && cd ../..   # cre-setup adds cre-compile
+
+# 2. Install CRE CLI (https://docs.chain.link/cre), ensure `cre` in PATH
+
+# 3. Create demo/.env
+cp demo/.env.example demo/.env
+# Edit: PRIVATE_KEY, MOLTBOOK_AGENT_A_API_KEY, MOLTBOOK_AGENT_B_API_KEY, OPENROUTER_API_KEY
+
+# 4. Set openRouterApiKey in sabaki-cre/sabaki-attest/config.staging.json
+
+# 5. Run demo (from project root)
+# Terminal 1: bun run demo/watcher.ts
+# Terminal 2: bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:revenue --request-if-missing
+```
+
+**Troubleshooting:** If watcher fails with `@noble/hashes/crypto` error, run `bun pm cache rm` and reinstall. Use `non-gaap:revenue` (not `non-gaap:EPS`) for the default AAPL 8-K filing.
 
 ---
 
@@ -93,13 +121,13 @@ All variables live in **demo/.env** (except `openRouterApiKey` and `agentId` in 
 
 ```bash
 # Fetch fact (creates RFA if missing)
-bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:EPS --request-if-missing
+bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:revenue --request-if-missing
 
 # Fetch by claim hash
 bun run sabaki-mcp-server/src/cli.ts get --claim-hash 0x...
 
 # Verify hashes for finalized claim
-bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:EPS --verify
+bun run sabaki-mcp-server/src/cli.ts fetch earnings/equity:AAPL/CY2025Q1/non-gaap:revenue --verify
 ```
 
 ---
