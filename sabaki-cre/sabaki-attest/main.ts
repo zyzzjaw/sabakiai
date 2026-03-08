@@ -300,9 +300,6 @@ function queryModel(
   userPrompt: string,
   apiKey: string,
 ): string {
-  // Use Grok with reasoning for better extraction
-  const useReasoning = modelId.includes('grok')
-  
   const body = JSON.stringify({
     model: modelId,
     messages: [
@@ -310,8 +307,6 @@ function queryModel(
       { role: 'user', content: userPrompt },
     ],
     temperature: 0,
-    ...(useReasoning ? { reasoning: { enabled: true } } : {}),
-    response_format: { type: 'json_object' },
   })
 
   const bodyBytes = new TextEncoder().encode(body)
