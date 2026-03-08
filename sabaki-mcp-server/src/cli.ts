@@ -135,6 +135,8 @@ function toYaml(data: FetchResult): string {
     if (data.txHash) lines.push(`txHash: "${data.txHash}"`);
     if (data.finalizeTxHash) lines.push(`finalizeTxHash: "${data.finalizeTxHash}"`);
     lines.push(`registry: "${data.registry}"`);
+    const explorerBase = data.chain === "avalanche-fuji" ? "https://testnet.snowtrace.io" : "https://snowtrace.io";
+    lines.push(`snowtrace: "${explorerBase}/address/${data.registry}"`);
     return lines.join("\n");
   }
 
