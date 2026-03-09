@@ -117,6 +117,12 @@ All variables live in **demo/.env** (except `openRouterApiKey` and `agentId` in 
 
 ---
 
+## Chainlink Usage
+
+**Chainlink integration:** [sabaki-cre/CHAINLINK_USAGE.md](sabaki-cre/CHAINLINK_USAGE.md) — points to the specific code that uses Chainlink CRE (runInNodeMode, consensusMedianAggregation, EVMClient.writeReport).
+
+---
+
 ## CLI
 
 ```bash
